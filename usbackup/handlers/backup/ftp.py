@@ -13,6 +13,7 @@ class FtpHandlerModel(HandlerBaseModel):
     limit: list[str] = []
     exclude: list[str] = []
     tls: bool = False
+    tls_mode: Literal['implicit', 'explicit'] = 'implicit'
     mode: Literal['incremental', 'full'] = 'incremental'
     server: str
     user: str | None = None
@@ -28,6 +29,7 @@ class FtpHandler(BackupHandler):
         self._src_paths: list[str] = self._gen_src_paths(model.limit)
         self._exclude: list[str] = model.exclude
         self._tls: bool = model.tls
+        self._tls_mode: str = model.tls_mode
         self._mode: str = model.mode
         self._server: str = model.server
         self._user: str | None = model.user
@@ -35,21 +37,23 @@ class FtpHandler(BackupHandler):
 
     async def backup(self, dest: PathModel, dest_link: PathModel | None = None) -> None:
         host = self._server
-        port = 990 if self._tls else 21
+        # implicit tls starts encrypted on 990, explicit upgrades with AUTH TLS on 21
+        explicit = self._tls and self._tls_mode == 'explicit'
+        port = 990 if self._tls and not explicit else 21
         user = self._user or 'anonymous'
         password = self._password or ''
 
-        ssl_context = ssl.create_default_context() if self._tls else None
+        ssl_context = ssl.create_default_context() if self._tls and not explicit else None
 
-        self._logger.info(f'Connecting to FTP{"S" if self._tls else ""} server "{host}:{port}"')
+        self._logger.info(f'Connecting to FTP{f"S ({self._tls_mode})" if self._tls else ""} server "{host}:{port}"')
 
         if self._mode == 'incremental':
             self._logger.info('Using incremental backup mode')
         else:
             self._logger.info('Using full backup mode')
 
-        async with aioftp.Client.context(host, port=port, user=user, password=password, ssl=ssl_context) as list_client:
-            async with aioftp.Client.context(host, port=port, user=user, password=password, ssl=ssl_context) as download_client:
+        async with aioftp.Client.context(host, port=port, user=user, password=password, upgrade_to_tls=explicit, ssl=ssl_context) as list_client:
+            async with aioftp.Client.context(host, port=port, user=user, password=password, upgrade_to_tls=explicit, ssl=ssl_context) as download_client:
                 for src_path in self._src_paths:
                     self._logger.info(f'Downloading "{src_path}" from "{host}"')
                     await self._download_path(list_client, download_client, src_path, dest, dest_link)

@@ -44,6 +44,7 @@ sources:
       limit: [/data, /config] # list of remote paths to download - optional (if omitted, downloads from /)
       exclude: [/data/tmp] # list of remote paths to exclude - optional
       tls: false # enable FTPS (FTP over TLS). Default: false
+      tls_mode: implicit # implicit (TLS from the start, port 990) or explicit (AUTH TLS, port 21). Default: implicit
       mode: incremental # available modes: incremental, full. Default: incremental
       user: ftp_user # FTP username - optional, defaults to anonymous
       password: ftp_password # FTP password - optional
