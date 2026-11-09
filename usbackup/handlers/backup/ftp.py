@@ -1,9 +1,11 @@
 import os
 import ssl
+import asyncio
 import datetime
 import aioftp
 from typing import Literal
-from aioftp.client import ListInfo
+from aioftp.client import ListInfo, DataConnectionThrottleStreamIO
+from aioftp.common import SSLSessionBoundContext, async_enterable
 from usbackup.models.path import PathModel
 from usbackup.handlers.backup import HandlerBaseModel, BackupHandler, BackupHandlerError
 
@@ -18,6 +20,31 @@ class FtpHandlerModel(HandlerBaseModel):
     server: str
     user: str | None = None
     password: str | None = None
+
+
+# explicit ftps the way pure-ftpd expects it: the server starts tls on a data connection only after the transfer command, so the handshake goes after it
+class ExplicitTlsClient(aioftp.Client):
+    async def _open_connection(self, host: str, port: int) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+        if self._stream is None:
+            return await super()._open_connection(host, port)
+
+        return await asyncio.wait_for(asyncio.open_connection(host, port), self.connection_timeout)
+
+    @async_enterable
+    async def get_stream(self, command: str | None = None, expected_codes=(), wait_codes=(), censor_after: int | None = None, conn_type='I', offset: int = 0) -> DataConnectionThrottleStreamIO:
+        reader, writer = await self.get_passive_connection(conn_type)
+
+        if offset:
+            await self.command('REST ' + str(offset), '350')
+
+        await self.command(command, expected_codes, wait_codes, censor_after)
+
+        # same context and session as the control connection, verified against the server name rather than the passive ip
+        control = self.stream.writer.transport.get_extra_info('ssl_object')
+        context = SSLSessionBoundContext(ssl.PROTOCOL_TLS_CLIENT, context=control.context, session=control.session)
+        await writer.start_tls(context, server_hostname=self.server_host)
+
+        return DataConnectionThrottleStreamIO(self, reader, writer, throttles={'_': self.throttle}, timeout=self.socket_timeout)
 
 
 class FtpHandler(BackupHandler):
@@ -52,8 +79,10 @@ class FtpHandler(BackupHandler):
         else:
             self._logger.info('Using full backup mode')
 
-        async with aioftp.Client.context(host, port=port, user=user, password=password, upgrade_to_tls=explicit, ssl=ssl_context) as list_client:
-            async with aioftp.Client.context(host, port=port, user=user, password=password, upgrade_to_tls=explicit, ssl=ssl_context) as download_client:
+        client = ExplicitTlsClient if explicit else aioftp.Client
+
+        async with client.context(host, port=port, user=user, password=password, upgrade_to_tls=explicit, ssl=ssl_context) as list_client:
+            async with client.context(host, port=port, user=user, password=password, upgrade_to_tls=explicit, ssl=ssl_context) as download_client:
                 for src_path in self._src_paths:
                     self._logger.info(f'Downloading "{src_path}" from "{host}"')
                     await self._download_path(list_client, download_client, src_path, dest, dest_link)
