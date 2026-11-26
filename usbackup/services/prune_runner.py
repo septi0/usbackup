@@ -1,4 +1,4 @@
-from usbackup.libraries.fs_adapter import FsAdapter
+from usbackup.libraries.fs import Fs
 from usbackup.services.runner import Runner
 from usbackup.exceptions import UsBackupRuntimeError
 
@@ -6,7 +6,7 @@ __all__ = ['PruneRunner']
 
 class PruneRunner(Runner):
     async def run(self, *, dry_run: bool = False) -> None:
-        if not await FsAdapter.exists(self._context.destination, 'd'):
+        if not await Fs.exists(self._context.destination, 'd'):
             self._logger.info(f'No backup versions found. Nothing to prune')
             return
         

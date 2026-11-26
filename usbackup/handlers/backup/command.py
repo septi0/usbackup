@@ -29,6 +29,10 @@ class CommandHandlerModel(HandlerBaseModel):
         
         return file
     
+    def required_tools(self) -> dict[str, str]:
+        # the output is compressed on the backup server
+        return {self.compress: f'command handler "{self.file}": compress'} if self.compress != 'none' else {}
+    
     @property
     def output_file(self) -> str:
         return self.file + {'zstd': '.zst', 'gzip': '.gz', 'none': ''}[self.compress]

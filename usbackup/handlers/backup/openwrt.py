@@ -1,5 +1,5 @@
-from usbackup.libraries.remote_cmd import RemoteCmd
-from usbackup.libraries.remote_sync import RemoteSync
+from usbackup.libraries.cmd_exec import CmdExec
+from usbackup.libraries.fs_transfer import FsTransfer
 from usbackup.models.path import PathModel
 from usbackup.handlers.backup import HandlerBaseModel, BackupHandler, BackupHandlerError
 
@@ -15,7 +15,7 @@ class OpenwrtHandler(BackupHandler):
     async def backup(self, dest: PathModel, dest_link: PathModel | None = None) -> None:
         self._logger.info(f'Generating backup archive "/tmp/archive.tar.gz" on "{self._host}"')
 
-        await RemoteCmd.exec(['sysupgrade', '-b', '/tmp/archive.tar.gz'], self._host)
+        await CmdExec.exec(['sysupgrade', '-b', '/tmp/archive.tar.gz'], host=self._host)
 
         archive_path = PathModel(path='/tmp/archive.tar.gz', host=self._host)
 
@@ -25,7 +25,7 @@ class OpenwrtHandler(BackupHandler):
         try:
             self._logger.info(f'Copying "{archive_path}" to "{dest.path}"')
 
-            await RemoteSync.scp(archive_path, dest)
+            await FsTransfer.copy(archive_path, dest.join('archive.tar.gz'))
         finally:
             self._logger.info(f'Deleting backup archive on "{self._host}"')
 

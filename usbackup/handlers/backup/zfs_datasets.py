@@ -1,5 +1,5 @@
 from usbackup.libraries.cmd_exec import CmdExec
-from usbackup.libraries.fs_adapter import FsAdapter
+from usbackup.libraries.fs_transfer import FsTransfer
 from usbackup.models.path import PathModel
 from usbackup.handlers.backup import HandlerBaseModel, BackupHandler, BackupHandlerError
 
@@ -55,11 +55,10 @@ class ZfsDatasetsHandler(BackupHandler):
 
             # the snapshot is destroyed even if streaming fails, instead of lingering until the process exits
             try:
-                with FsAdapter.open(dest.join(file_name), 'wb') as f:
-                    self._logger.info(f'Streaming snapshot "{zfs_snapshot_name}" from "{self._host}" to "{dest.path}"')
+                self._logger.info(f'Streaming snapshot "{zfs_snapshot_name}" from "{self._host}" to "{dest.path}"')
 
-                    # blocks are sent as they are stored (large, embedded and compressed), so the stream is smaller and nothing is decompressed on the host
-                    await CmdExec.exec(['zfs', 'send', *(['-L', '-e', '-c'] if self._compressed else []), zfs_snapshot_name], host=self._host, stdout=f)
+                # blocks are sent as they are stored (large, embedded and compressed), so the stream is smaller and nothing is decompressed on the host
+                await FsTransfer.stream(['zfs', 'send', *(['-L', '-e', '-c'] if self._compressed else []), zfs_snapshot_name], self._host, dest.join(file_name))
             finally:
                 self._logger.info(f'Deleting snapshot "{zfs_snapshot_name}" on "{self._host}"')
 

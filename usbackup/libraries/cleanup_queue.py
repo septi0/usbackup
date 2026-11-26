@@ -8,7 +8,7 @@ import logging
 from typing import Any, Callable
 from usbackup.libraries.cmd_exec import CmdExec
 from usbackup.libraries.datastore import Datastore
-from usbackup.libraries.fs_adapter import FsAdapter
+from usbackup.libraries.fs import Fs
 from usbackup.models.host import HostModel
 from usbackup.models.path import PathModel
 
@@ -283,10 +283,10 @@ class CleanupQueue:
         await CmdExec.exec(cmd, host=HostModel(**host) if host else None)
     
     async def _action_remove_version(self, path: dict, staging: dict) -> None:
-        await FsAdapter.remove_atomically(PathModel(**path), PathModel(**staging))
+        await Fs.remove_atomically(PathModel(**path), PathModel(**staging))
     
     async def _action_remove_lock(self, path: dict, holder: str) -> None:
-        await FsAdapter.remove_if_content(PathModel(**path), holder)
+        await Fs.remove_if_content(PathModel(**path), holder)
     
     async def _action_datastore_set(self, key: str, value: Any) -> None:
         self._datastore.set(key, value)

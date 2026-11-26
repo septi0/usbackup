@@ -1,6 +1,6 @@
 import logging
 import datetime
-from usbackup.libraries.fs_adapter import FsAdapter
+from usbackup.libraries.fs import Fs
 from usbackup.models.source import SourceModel
 from usbackup.models.storage import StorageModel
 from usbackup.models.host import HostModel
@@ -50,7 +50,7 @@ class ContextService:
         await self._ensure_versions_cache()
         
         # the latest symlink only moves after a successful run, so it never points to a running or failed version
-        target = await FsAdapter.readlink(self._destination.join('latest'))
+        target = await Fs.readlink(self._destination.join('latest'))
         
         return next((version for version in self._versions if version.version == target), None)
     
@@ -71,12 +71,12 @@ class ContextService:
         version_path = self._destination.join(version)
         
         # never write into, or later remove on failure, a version that already exists (e.g. a second run within the same second)
-        if await FsAdapter.exists(version_path):
+        if await Fs.exists(version_path):
             raise UsBackupRuntimeError(f'Version "{version}" already exists')
         
         # create backup directory
         self._logger.info(f'Creating version directory {version_path}')
-        await FsAdapter.mkdir(version_path)
+        await Fs.mkdir(version_path)
             
         version_model = BackupVersionModel(version, version_path, version_date)
         
@@ -87,14 +87,14 @@ class ContextService:
     async def remove_version(self, version: BackupVersionModel) -> None:
         await self._ensure_versions_cache()
         
-        if not await FsAdapter.exists(version.path, 'd'):
+        if not await Fs.exists(version.path, 'd'):
             self._logger.warning(f'Version "{version}" does not exist')
             return
         
         self._versions.remove(version)
         
         # rename first so an interrupted removal never leaves a partial version behind
-        await FsAdapter.remove_atomically(version.path, self.get_removed_version_path(version))
+        await Fs.remove_atomically(version.path, self.get_removed_version_path(version))
         
         self._logger.info(f'Removed version path "{version.path}"')
         
@@ -102,12 +102,12 @@ class ContextService:
         return self._destination.join(f'{self._removed_version_prefix}{version.version}')
 
     async def purge_removed_versions(self) -> None:
-        for entry in await FsAdapter.ls(self._destination):
+        for entry in await Fs.ls(self._destination):
             if not entry.startswith(self._removed_version_prefix):
                 continue
 
             self._logger.warning(f'Purging interrupted version removal "{entry}"')
-            await FsAdapter.rm(self._destination.join(entry))
+            await Fs.rm(self._destination.join(entry))
 
     @property
     def lock_path(self) -> PathModel:
@@ -115,14 +115,14 @@ class ContextService:
 
     async def acquire_lock(self, holder: str) -> bool:
         # exclusive creation makes checking and creating the lock a single atomic operation
-        return await FsAdapter.create_exclusive(self.lock_path, holder)
+        return await Fs.create_exclusive(self.lock_path, holder)
 
     async def get_lock_holder(self) -> str | None:
-        return await FsAdapter.read_text(self.lock_path)
+        return await Fs.read_text(self.lock_path)
     
     async def remove_lock_file(self, holder: str) -> None:
         # only the given holder's lock is removed, never one taken over by another process meanwhile
-        await FsAdapter.remove_if_content(self.lock_path, holder)
+        await Fs.remove_if_content(self.lock_path, holder)
         
     async def update_latest_symlink(self) -> None:
         latest_version = await self.get_latest_version()
@@ -130,15 +130,16 @@ class ContextService:
 
         if latest_version:
             self._logger.info(f'Updating "latest" symlink to "{latest_version.version}"')
-            await FsAdapter.symlink(latest_link, latest_version.version)
+            await Fs.symlink(latest_link, latest_version.version)
         else:
-            if await FsAdapter.exists(latest_link):
-                await FsAdapter.rm(latest_link)
+            if await Fs.exists(latest_link):
+                await Fs.rm(latest_link)
 
     async def ensure_destination(self) -> None:
-        if not await FsAdapter.exists(self._destination, 'd'):
+        if not await Fs.exists(self._destination, 'd'):
             self._logger.info(f'Creating context directory "{self._destination}"')
-            await FsAdapter.mkdir(self._destination)
+            # backups keep setuid files, devices and permissions of the source, so only root may enter them
+            await Fs.mkdir(self._destination, '700')
         
     async def _ensure_versions_cache(self) -> None:
         if self._cache_generated:
@@ -147,7 +148,7 @@ class ContextService:
         versions = []
         
         # get all backup directories
-        for version in await FsAdapter.ls(self._destination):
+        for version in await Fs.ls(self._destination):
             try:
                 version_date = datetime.datetime.strptime(version, self._version_format)
             except ValueError:

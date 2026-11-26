@@ -38,6 +38,9 @@ class JobService:
         self._sources_retention_policy: dict[str, RetentionPolicyModel] = job.sources_retention_policy
         self._concurrency: int = job.concurrency
         self._replication_mode: str = job.replication_mode
+        self._bwlimit: int | None = job.bwlimit
+        self._encrypt_to: list[str] = job.encrypt_to
+        self._encrypt_password: str | None = job.encrypt_password
         self._pre_run_cmd: list | None = job.pre_run_cmd
         self._post_run_cmd: list | None = job.post_run_cmd
 
@@ -173,7 +176,7 @@ class JobService:
                     
                     result = await runner.run()
                 elif self._type == 'replication':
-                    runner = ReplicationRunner(context, retention_policy, mode=self._replication_mode, cleanup=self._cleanup, logger=logger)
+                    runner = ReplicationRunner(context, retention_policy, mode=self._replication_mode, bwlimit=self._bwlimit, encrypt_to=self._encrypt_to, encrypt_password=self._encrypt_password, cleanup=self._cleanup, logger=logger)
                     
                     if not self._replication_src:
                         raise UsBackupRuntimeError(f"Replication source is not set for job {self._name}")
@@ -191,7 +194,7 @@ class JobService:
             self._store_stats(context.name, {
                 'date': result.date,
                 'elapsed': result.elapsed,
-                'error': str(result.error) if result.error else None,
+                'error': result.error_message,
                 'dest': str(result.dest),
                 **versions,
             })

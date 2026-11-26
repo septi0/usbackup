@@ -4,7 +4,7 @@ import datetime
 from pydantic import ValidationError
 from usbackup.manager import UsBackupManager
 from usbackup.exceptions import UsBackupRuntimeError
-from usbackup.info import __app_name__, __version__, __description__, __author__, __author_email__, __author_url__, __license__
+from usbackup.info import __app_name__, __version__, __description__
 
 def parse_retention_policy(value: str) -> dict[str, int]:
     policy = {}
@@ -59,6 +59,8 @@ def main():
     job_parser.add_argument('--retention-policy', dest='retention_policy', type=parse_retention_policy, help='Retention policy. last=<NR>,hourly=<NR>,daily=<NR>,weekly=<NR>,monthly=<NR>,yearly=<NR>. Example: --retention-policy last=6,hourly=24,daily=7,weekly=4,monthly=12,yearly=1')
     job_parser.add_argument('--source-retention-policy', dest='sources_retention_policy', type=parse_source_retention_policy, action='append', help='Retention policy for a specific source, replacing the job retention policy for that source. Can be used multiple times. <source>:last=<NR>,hourly=<NR>,daily=<NR>,weekly=<NR>,monthly=<NR>,yearly=<NR>. Example: --source-retention-policy host1:daily=30,monthly=12')
     job_parser.add_argument('--notification-policy', dest='notification_policy', type=str, help='Notification policy. Available options: never, always, on-failure.')
+    job_parser.add_argument('--bwlimit', dest='bwlimit', type=int, help='Bandwidth limit in KiB/s for replication jobs (incremental and full modes only) - optional')
+    job_parser.add_argument('--encrypt-to', dest='encrypt_to', action='append', help='Public key (age1... or ssh-ed25519 ...) to encrypt archive replications to. Can be used multiple times, any of the keys can decrypt - optional')
     job_parser.add_argument('--concurrency', dest='concurrency', type=int, help='Concurrency. Number of concurrent hosts to backup')
     
     prune_parser = subparsers.add_parser('prune', help='Apply the retention policies of a configured job, without running it')
@@ -88,7 +90,7 @@ def main():
       
     if args.command == 'run' and args.job:
         # a configured job runs as configured, it can only be narrowed to some of its sources
-        job_options = {'type': '--type', 'dest': '--dest', 'replicate': '--replicate', 'replication_mode': '--replication-mode', 'retention_policy': '--retention-policy', 'sources_retention_policy': '--source-retention-policy', 'notification_policy': '--notification-policy', 'concurrency': '--concurrency'}
+        job_options = {'type': '--type', 'dest': '--dest', 'replicate': '--replicate', 'replication_mode': '--replication-mode', 'retention_policy': '--retention-policy', 'sources_retention_policy': '--source-retention-policy', 'notification_policy': '--notification-policy', 'bwlimit': '--bwlimit', 'encrypt_to': '--encrypt-to', 'concurrency': '--concurrency'}
         used_options = [option for name, option in job_options.items() if getattr(args, name) is not None]
         
         if used_options:
@@ -119,6 +121,8 @@ def main():
             'retention_policy': args.retention_policy,
             'sources_retention_policy': sources_retention_policy,
             'notification_policy': args.notification_policy,
+            'bwlimit': args.bwlimit,
+            'encrypt_to': args.encrypt_to,
             'concurrency': args.concurrency,
         }
         
@@ -145,6 +149,10 @@ def main():
         sys.exit(2)
     
     try:
+        # reported before any work starts, the read only commands don't need them
+        if args.command in ('daemon', 'run', 'prune', 'configtest'):
+            usbackup.check_tools()
+        
         if args.command == 'daemon':
             # a failed service exits with a non zero code so the service manager can restart it
             if not usbackup.run_forever():

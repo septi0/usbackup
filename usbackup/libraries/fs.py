@@ -1,28 +1,26 @@
-from contextlib import contextmanager
-from typing import Literal, IO, Any, Generator
 from usbackup.libraries.cmd_exec import CmdExec, CmdExecProcessError
 from usbackup.models.path import PathModel
 
-__all__ = ['FsAdapter', 'FsAdapterError']
+__all__ = ['Fs', 'FsError']
 
-class FsAdapterError(Exception):
+class FsError(Exception):
     """
-    Custom exception for filesystem adapter errors.
+    Custom exception for filesystem errors.
     """
     pass
 
-class FsAdapter:
+class Fs:
     # exit code ssh returns when the connection itself fails
     _ssh_connection_error: int = 255
     # exit code used by create_exclusive when the file already exists
     _exists_error: int = 17
     
     @classmethod
-    async def mkdir(cls, path: PathModel) -> None:
+    async def mkdir(cls, path: PathModel, mode: str | None = None) -> None:
         """
-        Create a directory at the specified path.
+        Create a directory at the specified path. The mode applies to the last directory only, when it is created.
         """
-        await cls._exec(path, ["mkdir", "-p", path.path])
+        await cls._exec(path, ["mkdir", "-p", *(["-m", mode] if mode else []), path.path])
     
     @classmethod
     async def ls(cls, path: PathModel) -> list[str]:
@@ -50,17 +48,10 @@ class FsAdapter:
         Rename a file or directory. Fails instead of moving src inside dst if dst is an existing directory.
         """
         if src.host != dst.host:
-            raise FsAdapterError("Source and destination must be on the same host")
+            raise FsError("Source and destination must be on the same host")
         
         await cls._exec(src, ["mv", "-T", src.path, dst.path])
         
-    @classmethod
-    async def touch(cls, path: PathModel) -> None:
-        """
-        Create an empty file at the specified path.
-        """
-        await cls._exec(path, ["touch", path.path])
-
     @classmethod
     async def remove_atomically(cls, path: PathModel, staging: PathModel) -> None:
         """
@@ -144,26 +135,9 @@ class FsAdapter:
             return None
 
     @classmethod
-    @contextmanager
-    def open(
-        cls,
-        path: PathModel,
-        mode: Literal["r", "w", "x", "a", "rb", "wb", "xb", "ab", "r+", "w+", "x+", "a+"] = 'r'
-    ) -> Generator[IO[Any], None, None]:
-        """Context manager that opens a file at the specified path."""
-        if path.protocol != 'local_fs':
-            raise FsAdapterError("Local files only")
-        
-        f = open(path.path, mode)
-        try:
-            yield f
-        finally:
-            f.close()
-    
-    @classmethod
     async def _exec(cls, path: PathModel, cmd: list) -> str:
         if path.protocol not in ('local_fs', 'ssh'):
-            raise FsAdapterError(f'Unsupported protocol "{path.protocol}"')
+            raise FsError(f'Unsupported protocol "{path.protocol}"')
         
         # remote paths reuse ssh connections since storage operations run many short commands
         return await CmdExec.exec(cmd, host=path.host, reuse_ssh=True)

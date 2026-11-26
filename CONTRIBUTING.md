@@ -1,0 +1,81 @@
+# Contributing
+
+Bug reports and ideas are welcome as [GitHub issues](https://github.com/septi0/usbackup/issues). Small fixes can go straight to a pull request. For anything bigger, open an issue first so we can agree on the approach before you put time into it.
+
+## Principles
+
+These apply to every change:
+
+- It should solve a real problem. If the value of a feature isn't clear, it doesn't go in.
+- Keep the config simple. One YAML file, and `configtest` should catch every mistake it can, with an error that says what to fix.
+- Backups must be restorable without UsBackup, with common tools like `rsync`, `tar`, `zfs receive`, `qmrestore` or `age`. No format of our own.
+- Nothing gets installed on the hosts being backed up. They only need SSH and the tools a handler uses.
+- Safe by default. A version is either complete or gone, a failed run cleans up after itself (also after a crash), and secrets never end up on a command line or in a log.
+- Prefer the simple solution. No options or safeguards for cases that don't realistically happen.
+- Reuse what's there before writing something new, and remove code a change leaves unused.
+- Breaking changes are fine between minor versions, as long as `CHANGELOG.md` says what to check.
+
+## Getting started
+
+There's no build step. From a checkout:
+
+```
+python3 -m venv venv
+venv/bin/pip install -r requirements.txt
+venv/bin/python run.py --config test.yml configtest
+venv/bin/python run.py --config test.yml --log-level DEBUG run --job <name>
+```
+
+Inside a virtualenv, the datastore (stats and the cleanup queue) lives in `venv/var/`, so a test setup never touches an installed copy.
+
+## Testing
+
+There's no test suite yet, so test by hand on scratch data. Never point a test at real backups or a real config.
+
+- Use a throwaway config and storage folders, and check the result on disk: `diff -r` for content, `stat` for hard links, `du` for sparse files.
+- For anything over SSH, run a throwaway `sshd` on `127.0.0.2` (with its own keys and an ssh config entry). UsBackup only treats `localhost`, `127.0.0.1` and the machine's own hostname as local, so `127.0.0.2` behaves like a real remote.
+- For handlers, containers work well: a fake `zfs`, `qm` or `ha` script that prints what the real one would is enough to test the flow.
+- Also try the failure that matters for your change: the remote going away, a command failing halfway, the process killed mid-run.
+
+## How the code is organised
+
+| Path | What's there |
+|---|---|
+| `usbackup/__init__.py` | command line parsing |
+| `usbackup/manager.py` | config loading, the daemon loop, `stats` and `healthcheck` |
+| `usbackup/models/` | the config, as pydantic models. Validation goes here |
+| `usbackup/services/` | a job, and the runners that back up, replicate or prune one source |
+| `usbackup/handlers/backup/` | one file per handler (`files`, `zfs_datasets`, ...) |
+| `usbackup/handlers/notification/` | email and Slack |
+| `usbackup/libraries/` | the shared helpers: running commands, file operations, transfers, the cleanup queue |
+
+A handler is found by its name: `handler: zfs_datasets` loads `handlers/backup/zfs_datasets.py`, with `ZfsDatasetsHandlerModel` for its config and `ZfsDatasetsHandler` for the work. A new handler also needs an entry in `config.sample.yml` and in the README (features, requirements, how to restore).
+
+## How a backup run works
+
+For each source, a run takes a lock on `<storage>/<source>/`, creates an empty version folder, lets the handlers fill it, and only then points `latest` at it and applies retention. If anything fails, the version is removed again. Each handler gets the previous version's folder too, so it can hard-link what didn't change.
+
+Anything that has to be undone (a lock, a half-written version, a ZFS snapshot left on a host) goes into the cleanup queue first. It runs at exit, and after a crash the next start runs it. So a `kill -9` at the worst moment still ends up clean.
+
+Replication works the same way, with the latest version of a local storage as its input and another local or SSH storage as the destination.
+
+## Conventions
+
+- Validate config in the models, so `configtest` reports problems, not a failed run at 3am.
+- Anything that could be remote goes through the helpers, which pick local or SSH for you: `Fs` for operations on a path, `FsTransfer` for copying between paths, `CmdExec.exec(host=...)` for running a program on a host. Plain `os` calls are fine for paths that are always local, like a handler's destination.
+- If a new option needs a tool on the backup server, declare it in the model's `required_tools()`, so the startup check knows about it.
+- Log through the logger you were given. The job report is built from it.
+- Keep comments short, one line where something isn't obvious.
+
+## Things that bite
+
+- An SSH connection failure (exit code 255) must never be read as "file not found". `Fs` raises on it on purpose, otherwise an unreachable remote would look empty.
+- Don't build `sh -c 'a | b'` pipelines. `sh` has no reliable `pipefail`, so a failing `tar` hides behind a successful `cat`. Use `CmdExec.pipe`, which checks every command.
+- Names that come from a host (FTP listings, command output) can't be trusted. Check they stay inside the destination before joining them to a local path.
+- rsync exit code 24 (a file vanished) and GNU tar exit code 1 (a file changed while being read) are warnings, not failures. Accept them only from the command that reads the source: the writer's `cat` also exits with 1 when the disk is full. BusyBox tar uses 1 for real errors.
+- rsync copies a folder's contents only with a trailing slash on the source path.
+- The daemon and a manual `run` can work on the same storage at the same time. The per-source lock keeps them apart, so every write to a source folder has to happen under it.
+
+## Releases
+
+The version is in `usbackup/info.py`. A release is one commit called `release X.Y.Z: <what changed>`, with a matching section in `CHANGELOG.md`.

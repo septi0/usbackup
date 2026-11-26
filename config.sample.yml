@@ -1,107 +1,174 @@
-sources:
-  - name: host1 # The name of the host to be backed up
+# UsBackup sample config. It lists every option, so copy what you need to
+# /etc/usbackup/config.yml and check it with: usbackup configtest
+#
+# Secrets can go in a secrets.env file next to this one (NAME=value per line)
+# and be used here as ${NAME}.
 
-    host: user:password@host1:22 # Hostname of the remote host in the <user>:<password>@<host>:<port> format, all fields except host being optional (use 'localhost' for local backups). Note: Providing the password is supported but HIGHLY discouraged. Use SSH keys instead.
+sources:
+  # A host to back up. Each source gets its own folder on every storage.
+  - name: host1
+
+    # [user[:password]@]host[:port]. Use "localhost" for the backup server itself.
+    # Use SSH keys: a password works, but it's stored here in plain text.
+    host: root@host1:22
 
     handlers:
-    - handler: files # enable Files backup
-      mode: incremental # available modes: full, incremental, archive. Default: incremental
-      limit: [/etc, /home, /root] # list of files/directories to backup - optional (if no paths are provided, all contents from / will be included, except the ones in the exclude list)
-      exclude: ['/etc/passwd'] # list of files/directories to exclude from the backup - optional
-      bwlimit: # limit the bandwidth - optional
+    # Files and folders. Modes: incremental (default, unchanged files are
+    # hard-linked to the previous version), full, archive (one tar.gz).
+    - handler: files
+      mode: incremental
+      # Absolute paths to back up (required). For a whole system use [/]
+      # and exclude /proc, /sys, /dev and /run.
+      limit: [/etc, /home, /root]
+      exclude: [/home/*/.cache]
+      # Bandwidth limit in KiB/s (optional).
+      bwlimit:
 
-    - handler: openwrt # enable OpenWrt config backup
+    # OpenWrt config (sysupgrade -b).
+    - handler: openwrt
 
-    - handler: truenas # enable TrueNAS config backup
+    # TrueNAS config database.
+    - handler: truenas
 
-    - handler: zfs_datasets # enable ZFS datasets backup
-      limit: [dataset1, dataset2] # list of datasets to backup - optional (if no datasets are provided, all datasets will be included, except the ones in the exclude list)
-      exclude: [dataset3] # list of datasets to exclude from the backup - optional
-      compressed: true # send the blocks as they are stored on disk (zfs send -Lec), which makes the streams smaller. Restored with zfs receive as usual. Default: true
+    # ZFS datasets, one stream each. All datasets unless limited.
+    - handler: zfs_datasets
+      limit: [rpool/data]
+      exclude: [rpool/data/scratch]
+      # Send blocks as stored on disk (zfs send -Lec), smaller streams. Default: true
+      compressed: true
 
-    - handler: homeassistant # enable Home Assistant config backup
+    # Home Assistant backup (ha backups new).
+    - handler: homeassistant
 
-    - handler: proxmox_vms # enable Proxmox VMs backup
-      mode: snapshot # available modes: snapshot, suspend, stop. Default: snapshot
-      compress: zstd # available modes: zstd, gzip, lzo, none. Default: zstd
-      zstd_threads: 0 # threads used for zstd compression, 0 uses half of the host cores (vzdump --zstd). Default: 0
-      limit: [100, 101] # list of VM IDs to backup - optional (if no VM IDs are provided, all VMs will be included, except the ones in the exclude list)
-      exclude: [102] # list of VM IDs to exclude from the backup - optional
-      bwlimit: # limit the bandwidth - optional
+    # Proxmox VMs with vzdump. All VMs unless limited.
+    - handler: proxmox_vms
+      # snapshot (default), suspend or stop
+      mode: snapshot
+      # zstd (default), gzip, lzo or none
+      compress: zstd
+      # zstd threads, 0 = half of the host's cores (default)
+      zstd_threads: 0
+      limit: [100, 101]
+      exclude: [102]
+      bwlimit:
 
-    - handler: unifi # enable Unifi controller backup
-      server: unifi.example.com # Address of the Unifi controller (UniFi OS)
-      user: unifi_user # Unifi controller username
-      password: unifi_password # Unifi controller password
+    # UniFi controller backup (UniFi OS).
+    - handler: unifi
+      server: unifi.example.com
+      user: unifi_user
+      password: ${UNIFI_PASSWORD}
+      # Set to false for a self-signed certificate (the UniFi OS default). Default: true
+      verify_tls: true
 
-    - handler: command # store the output of a command run on the host, e.g. a database dump. Can be used several times per source
-      cmd: pg_dumpall -U postgres # command to run, through sh on the host, so pipes and redirects work. Keep passwords out of it, use the tool's own config instead (e.g. ~/.pgpass, ~/.my.cnf)
-      file: all.sql # name of the output file in the "command" folder of the version. Must be unique per source
-      compress: zstd # compress the output on the backup server: zstd, gzip, none. The extension is added to the file name (all.sql.zst). Default: none
-    
-    - handler: ftp # enable FTP/FTPS backup
-      server: ftp.example.com # Address of the FTP server
-      limit: [/data, /config] # list of remote paths to download - optional (if omitted, downloads from /)
-      exclude: [/data/tmp] # list of remote paths to exclude - optional
-      tls: false # enable FTPS (FTP over TLS). Default: false
-      tls_mode: implicit # implicit (TLS from the start, port 990) or explicit (AUTH TLS, port 21). Default: implicit
-      mode: incremental # available modes: incremental, full. Default: incremental
-      user: ftp_user # FTP username - optional, defaults to anonymous
-      password: ftp_password # FTP password - optional
+    # The output of a command, e.g. a database dump. Can be used several times
+    # per source. Keep passwords out of the command, use the tool's own config
+    # (~/.pgpass, ~/.my.cnf) instead.
+    - handler: command
+      cmd: pg_dumpall -U postgres
+      # File name in the version's "command" folder, unique per source.
+      file: all.sql
+      # Compressed on the backup server: zstd, gzip or none (default).
+      compress: zstd
+
+    # Files from an FTP or FTPS server.
+    - handler: ftp
+      # Optionally with a port: ftp.example.com:2121
+      server: ftp.example.com
+      user: ftp_user
+      password: ${FTP_PASSWORD}
+      # Remote paths, all of / unless limited.
+      limit: [/data, /config]
+      exclude: [/data/tmp]
+      # incremental (default) or full
+      mode: incremental
+      # FTPS: implicit (TLS from the start, port 990) or explicit (AUTH TLS, port 21).
+      tls: false
+      tls_mode: implicit
+      # Set to false for a self-signed certificate. Default: true
+      verify_tls: true
 
 storages:
-  - name: storage1 # The name of the storage to be used
+  # A local folder for backups.
+  - name: storage1
+    path: /data/backup
 
-    path: /path/to/storage1 # Path to the storage to be used
-
-  - name: storage2 # A remote storage, reachable over SSH. Remote storages can only be used as replication destinations
-
-    path: ssh://user@backup-host:22/path/to/storage2 # Remote path in the ssh://<user>@<host>:<port>/<path> format. The remote host must be a Linux host with rsync installed
+  # A remote server over SSH, for replicas only. It needs rsync. Connect as root,
+  # otherwise rsync loses file owners on the remote.
+  - name: storage2
+    path: ssh://root@backup-host:22/srv/backup
 
 jobs:
-  - name: job1 # The name of the backup job
+  # A backup job: which sources go to which storage, and when.
+  - name: nightly
+    dest: storage1
 
-    type: backup # The type of the job. Available types: backup, replication. Default: backup
+    # Cron schedule (minute hour day month weekday), or "manual" for a job that
+    # only runs with: usbackup run --job <name>. Default: 0 0 * * *
+    schedule: 0 2 * * *
 
-    dest: storage1 # Destination storage to be used when performing the job
+    # Sources to include (default: all) or leave out.
+    limit: [host1]
+    exclude: []
 
-    replicate: storage2 # Source storage to read the data from when performing the replication job - required when the job type is replication, otherwise ignored
+    # How many versions to keep. Leave it out to keep everything.
+    # The newest version is always kept.
+    retention_policy:
+      last: 3
+      hourly: 24
+      daily: 7
+      weekly: 4
+      monthly: 12
+      yearly: 1
 
-    replication_mode: incremental # Replication mode. Available options: incremental, full, archive. Default: incremental
+    # A different policy for some sources. It replaces the job's policy for
+    # those sources, it isn't merged with it.
+    sources_retention_policy:
+      host1:
+        daily: 30
+        monthly: 12
 
-    schedule: 0 0 * * * # Cron schedule to be used when running the job. Supports values, lists (1,15), ranges (1-5) and steps (*/2), weekdays are 0-7 with 0 and 7 being Sunday. Use 'manual' for a job that only runs with 'usbackup run --job <name>'. Default: 0 0 * * *
+    # When to send a report: always (default), on-failure or never.
+    notification_policy: always
 
-    limit: [host1] # List of sources for the job - optional (if no sources are provided, all sources will be included, except the ones in the exclude list)
+    # How many sources run at the same time. Default: 1
+    concurrency: 1
 
-    exclude: [] # List of sources to exclude from the job, e.g. [host2] - optional (sources in limit and exclude must exist)
+    # Commands to run on the backup server before and after the job.
+    pre_run_cmd: /usr/local/bin/before-backup.sh
+    post_run_cmd: /usr/local/bin/after-backup.sh
 
-    retention_policy: # Pruning policy to be applied to versions - optional (if no policy is provided, all versions will be kept indefinitely). If provided, at least one of the options below must be set
-      last: 3 # Number of last versions to keep (this ensures that the last N versions are kept, regardless of the other policies)
-      hourly: 24 # Number of hourly versions to keep
-      daily: 7 # Number of daily versions to keep
-      weekly: 4 # Number of weekly versions to keep
-      monthly: 12 # Number of monthly versions to keep
-      yearly: 1 # Number of yearly versions to keep
+  # A replication job: copies the latest version of each source to another storage.
+  - name: offsite
+    type: replication
+    replicate: storage1
+    dest: storage2
+    schedule: 0 5 * * *
 
-    sources_retention_policy: # Per source pruning policies, keyed by source name - optional. A source policy fully replaces the job "retention_policy" for that source (same options, at least one must be set). Sources must be part of the job
-      host1: # The name of the source
-        daily: 30 # Number of daily versions to keep
-        monthly: 12 # Number of monthly versions to keep
-        yearly: 2 # Number of yearly versions to keep
+    # incremental (default, only changes are sent), full or archive (one tar.gz).
+    replication_mode: incremental
 
-    notification_policy: always # The notification policy. Available policies: always, on-failure, never. Default: always
+    # Bandwidth limit in KiB/s, incremental and full modes only.
+    bwlimit:
 
-    concurrency: 1 # Number of concurrent sources to be backed up. Default: 1
+    # For archive mode only: encrypt before upload, for a destination you don't trust.
+    # Either age or SSH public keys (needs age on the backup server)...
+    # encrypt_to: [age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p]
+    # ...or a password (needs gpg on the backup server).
+    # encrypt_password: ${OFFSITE_PASSWORD}
 
-    pre_run_cmd: /path/to/pre_run.sh # Command to be executed before performing the job - optional
-
-    post_run_cmd: /path/to/post_run.sh # Command to be executed after performing the job - optional
+    retention_policy:
+      daily: 14
+      monthly: 6
 
 notifiers:
-  - handler: email # enable email report
-    sender: from@example.com # Email from address to be used in the email report
-    to: [email@example.com] # Email addresses to be used when sending the email report
-    command: sendmail -t # Custom email command. Optional
-  - handler: slack # enable slack report
-    token: xoxb-your-slack-token # Slack token to be used when sending the slack report
-    channel: '#general' # Slack channel to be used when sending the slack report
+  # Email through the local mail command.
+  - handler: email
+    sender: backup@example.com
+    to: [admin@example.com]
+    # Default: sendmail -t
+    command: sendmail -t
+
+  # Slack, with a bot token.
+  - handler: slack
+    token: ${SLACK_TOKEN}
+    channel: '#backups'

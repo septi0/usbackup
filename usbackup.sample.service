@@ -9,7 +9,7 @@ StartLimitBurst=3
 Type=simple
 User=root
 Group=root
-ExecStart=/bin/usbackup --log=/var/log/usbackup/backup.log --log-level=INFO daemon
+ExecStart=/usr/local/bin/usbackup --log=/var/log/usbackup/backup.log --log-level=INFO daemon
 Restart=on-failure
 RestartSec=5
 # leaves time to stop running backups and run cleanup jobs, which may wait on unreachable remote hosts

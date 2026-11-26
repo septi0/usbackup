@@ -10,6 +10,11 @@ class EmailHandlerModel(HandlerBaseModel):
     sender: str
     to: list[str]
     command: str = 'sendmail -t'
+    
+    def required_tools(self) -> dict[str, str]:
+        command = shlex.split(self.command)
+        
+        return {command[0]: 'email notifier: command'} if command else {}
 
 class EmailHandler(NotificationHandler):
     handler: str = 'email'
@@ -46,7 +51,7 @@ class EmailHandler(NotificationHandler):
             if not result.error:
                 status_str = '<strong style="color:green;">OK</strong>'
             else:
-                status_str = f'<strong style="color:red;">Failed</strong> <span>({html.escape(str(result.error))})</span>'
+                status_str = f'<strong style="color:red;">Failed</strong> <span>({html.escape(result.error_message)})</span>'
             
             summary_table += f'''
                 <tr>

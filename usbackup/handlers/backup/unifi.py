@@ -1,5 +1,4 @@
 import aiohttp
-from usbackup.libraries.fs_adapter import FsAdapter
 from usbackup.models.path import PathModel
 from usbackup.handlers.backup import HandlerBaseModel, BackupHandler, BackupHandlerError
 
@@ -8,6 +7,7 @@ class UnifiHandlerModel(HandlerBaseModel):
     server: str
     user: str | None = None
     password: str | None = None
+    verify_tls: bool = True
 
 class UnifiHandler(BackupHandler):
     handler: str = 'unifi'
@@ -18,6 +18,7 @@ class UnifiHandler(BackupHandler):
         self._server: str = model.server
         self._user: str | None = model.user
         self._password: str | None = model.password
+        self._verify_tls: bool = model.verify_tls
 
     async def backup(self, dest: PathModel, dest_link: PathModel | None = None) -> None:
         self._logger.debug(f'Creating session for Unifi controller at "{self._server}"')
@@ -28,7 +29,7 @@ class UnifiHandler(BackupHandler):
             
             self._logger.info(f'Authenticating to Unifi controller at "{self._server}"')
             
-            async with session.post(login_url, json=login_data, ssl=False) as resp:
+            async with session.post(login_url, json=login_data, ssl=self._verify_tls) as resp:
                 if resp.status != 200:
                     raise BackupHandlerError(f'Failed to authenticate to Unifi controller: {resp.status}', 1001)
 
@@ -52,14 +53,14 @@ class UnifiHandler(BackupHandler):
             self._logger.info(f'Getting backup file from Unifi controller at "{self._server}"')
 
             # get backup file
-            async with session.get(backup_url, headers=backup_headers, ssl=False) as resp:
+            async with session.get(backup_url, headers=backup_headers, ssl=self._verify_tls) as resp:
                 if resp.status != 200:
                     raise BackupHandlerError(f'Failed to download backup: {resp.status}', 1002)
 
                 self._logger.info('Backup download successful')
                 
                 # save backup file
-                with FsAdapter.open(dest.join('unifi_backup.unifi'), 'wb') as f:
+                with open(dest.join('unifi_backup.unifi').path, 'wb') as f:
                     content = await resp.read()
                     f.write(content)
                     self._logger.info(f'Backup saved to "{dest.path}"')

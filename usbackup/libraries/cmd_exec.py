@@ -23,6 +23,8 @@ class CmdExec:
     _ssh_connections: dict[str, HostModel] = {}
     # idle reusable connections close themselves after this many seconds
     _ssh_control_persist: int = 60
+    # longer error output is cut to this many lines
+    _max_error_lines: int = 20
     # unreachable hosts fail after 30 s and dead connections are detected within about a minute, instead of hanging
     ssh_timeout_opts: list[str] = ['-o', 'ConnectTimeout=30', '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=4']
     
@@ -70,10 +72,11 @@ class CmdExec:
         return result
     
     @classmethod
-    async def pipe(cls, src_cmd: list, dst_cmd: list, *, src_host: HostModel | None = None, dst_host: HostModel | None = None, reuse_ssh: bool = False) -> None:
+    async def pipe(cls, src_cmd: list, dst_cmd: list, *, src_host: HostModel | None = None, dst_host: HostModel | None = None, reuse_ssh: bool = False, filters: list[list] = [], pass_fds: tuple[int, ...] = (), src_ok_codes: tuple[int, ...] = ()) -> str:
         """
-        Pipe the stdout of src_cmd into stdin of dst_cmd.
-        Each command can optionally run on a remote host via SSH, connection reuse only applies to dst_host.
+        Pipe the stdout of src_cmd into stdin of dst_cmd, through the filters, which run locally in between with pass_fds open.
+        Each end can optionally run on a remote host via SSH, connection reuse only applies to dst_host.
+        Exit codes of src_cmd in src_ok_codes count as success, its error output is then returned as a warning.
         """
         src_env = None
         dst_env = None
@@ -86,28 +89,48 @@ class CmdExec:
             dst_cmd = cls.gen_ssh_cmd(dst_cmd, dst_host, reuse=reuse_ssh)
             dst_env = cls.gen_ssh_env(dst_host)
 
-        logging.debug(f'Piping: {src_cmd} | {dst_cmd}')
+        stages = [(src_cmd, src_env, ()), *[(cmd, None, pass_fds) for cmd in filters], (dst_cmd, dst_env, ())]
+        
+        logging.debug(f'Piping: {" | ".join(str(cmd) for cmd, _, _ in stages)}')
 
-        r_fd, w_fd = os.pipe()
-
-        try:
-            src_proc = await asyncio.create_subprocess_exec(*src_cmd, stdout=w_fd, stderr=asyncio.subprocess.PIPE, env=src_env)
-            dst_proc = await asyncio.create_subprocess_exec(*dst_cmd, stdin=r_fd, stderr=asyncio.subprocess.PIPE, env=dst_env)
-        finally:
-            os.close(w_fd)
-            os.close(r_fd)
+        processes = []
+        stdin = None
 
         try:
-            (_, src_err), (_, dst_err) = await asyncio.gather(src_proc.communicate(), dst_proc.communicate())
-        except asyncio.CancelledError:
-            await asyncio.gather(cls._terminate(src_proc), cls._terminate(dst_proc))
+            for index, (cmd, env, fds) in enumerate(stages):
+                r_fd, w_fd = os.pipe() if index < len(stages) - 1 else (None, None)
+                
+                try:
+                    processes.append(await asyncio.create_subprocess_exec(*cmd, stdin=stdin, stdout=w_fd, stderr=asyncio.subprocess.PIPE, env=env, pass_fds=fds))
+                finally:
+                    # the child has its own copies, the parent keeps only the read end for the next command
+                    for fd in (stdin, w_fd):
+                        if fd is not None:
+                            os.close(fd)
+                    
+                    stdin = r_fd
+        except BaseException:
+            if stdin is not None:
+                os.close(stdin)
+            
+            await asyncio.gather(*(cls._terminate(process) for process in processes))
             raise
 
-        if src_proc.returncode != 0:
-            raise CmdExecProcessError(cls._gen_error_message(src_cmd, src_err, src_proc.returncode), src_proc.returncode)
+        try:
+            results = await asyncio.gather(*(process.communicate() for process in processes))
+        except asyncio.CancelledError:
+            await asyncio.gather(*(cls._terminate(process) for process in processes))
+            raise
 
-        if dst_proc.returncode != 0:
-            raise CmdExecProcessError(cls._gen_error_message(dst_cmd, dst_err, dst_proc.returncode), dst_proc.returncode)
+        src_code, src_err = processes[0].returncode, results[0][1]
+        failed = [(cmd, process.returncode, err) for index, ((cmd, _, _), process, (_, err)) in enumerate(zip(stages, processes, results)) if process.returncode != 0 and not (index == 0 and process.returncode in src_ok_codes)]
+
+        # a failing command breaks the pipe of the ones before it (locally a signal, over ssh an exit code), never the ones after it
+        if failed:
+            cmd, code, err = failed[-1]
+            raise CmdExecProcessError(cls._gen_error_message(cmd, err, code), code)
+        
+        return cls._gen_error_message(src_cmd, src_err, src_code) if src_code != 0 else ''
     
     @classmethod
     def _gen_error_message(cls, cmd: list, stderr: bytes | None, code: int | None) -> str:
@@ -117,6 +140,12 @@ class CmdExec:
         # commands failing without any output still get a meaningful message
         if not message:
             message = f'Command "{cmd[0]}" exited with code {code}'
+        
+        lines = message.splitlines()
+        
+        # the first lines say what failed, thousands of them (e.g. rsync file errors) would bloat stats, logs and reports
+        if len(lines) > cls._max_error_lines:
+            message = '\n'.join([*lines[:cls._max_error_lines], f'... ({len(lines) - cls._max_error_lines} more lines)'])
         
         return message
     
@@ -143,15 +172,6 @@ class CmdExec:
             
             await process.wait()
 
-    @classmethod
-    async def is_host_reachable(cls, host: HostModel) -> bool:
-        try:
-            await cls.exec(['ping', '-c', '1', host.host])
-        except CmdExecProcessError:
-            return False
-        
-        return True
-    
     @classmethod
     def parse_cmd_options(cls, options: list, *, arg_separator: str = ''):
         cmd_options = []

@@ -1,22 +1,39 @@
 import os
 import datetime
 from typing import Literal
-from usbackup.libraries.fs_adapter import FsAdapter
-from usbackup.libraries.remote_cmd import RemoteCmd
-from usbackup.libraries.remote_sync import RemoteSync
+from pydantic import Field, field_validator
+from usbackup.libraries.cmd_exec import CmdExec, CmdExecProcessError
+from usbackup.libraries.fs_transfer import FsTransfer
 from usbackup.models.path import PathModel
 from usbackup.models.host import HostModel
 from usbackup.handlers.backup import HandlerBaseModel, BackupHandler, BackupHandlerError
 
 class FilesHandlerModel(HandlerBaseModel):
     handler: str = 'files'
-    limit: list[str] = []
+    limit: list[str] = Field([], validate_default=True)
     exclude: list[str] = []
     bwlimit: int | None = None
     mode: Literal['incremental', 'archive', 'full'] = 'incremental'
 
+    @field_validator('limit', mode='after')
+    @classmethod
+    def validate_limit(cls, limit):
+        # the whole / includes /proc, /sys and /dev, whose contents can't be copied
+        if not limit:
+            raise ValueError('limit is required: list the paths to back up (use [/] with excludes for a whole system)')
+        
+        relative = [path for path in limit if not os.path.isabs(path)]
+        
+        if relative:
+            raise ValueError(f'Invalid limit paths {", ".join(relative)}. Paths must be absolute')
+        
+        return limit
+
+
 class FilesHandler(BackupHandler):
     handler: str = 'files'
+    # rsync exit code for source files that vanished during the transfer
+    _rsync_vanished: int = 24
     
     def __init__(self, model: FilesHandlerModel, *args, **kwargs) -> None:
         super().__init__(model, *args, **kwargs)
@@ -45,19 +62,12 @@ class FilesHandler(BackupHandler):
     def _gen_backup_src(self, limit: list, host: HostModel) -> list[PathModel]:
         src_paths = []
 
-        if limit:
-            for src in limit:
-                # make sure all sources are absolute paths
-                if not os.path.isabs(src):
-                    raise BackupHandlerError(f'Invalid limit "{src}". Path must be absolute', 1031)
+        for src in limit:
+            # make sure paths end with a slash
+            if not src.endswith('/'):
+                src += '/'
 
-                # make sure paths end with a slash
-                if not src.endswith('/'):
-                    src += '/'
-
-                src_paths.append(PathModel(path=src, host=host))
-        else:
-            src_paths = [PathModel(path='/', host=host)]
+            src_paths.append(PathModel(path=src, host=host))
 
         return src_paths
     
@@ -71,6 +81,8 @@ class FilesHandler(BackupHandler):
                 'relative',
                 # holes of sparse files (e.g. disk images) are kept instead of being written out as zeros
                 'sparse',
+                # selinux labels belong to the source host, and a backup server often can't set them (e.g. in a container)
+                ('filter', '-x security.selinux'),
             ]
 
             if self._exclude:
@@ -86,7 +98,15 @@ class FilesHandler(BackupHandler):
             self._logger.info(f'Copying "{src}" to "{dest.path}"')
             start_time = datetime.datetime.now()
             
-            stats = await RemoteSync.rsync(src, dest, options=options)
+            try:
+                stats = await FsTransfer.rsync(src, dest, options=options)
+            except CmdExecProcessError as e:
+                # files deleted while being copied (e.g. rotated logs) just aren't in the version, nothing is missing
+                if e.code != self._rsync_vanished:
+                    raise
+                
+                self._logger.warning(f'Some files vanished during the backup: {str(e).splitlines()[0]}')
+                stats = str(e)
             
             self._logger.debug(stats)
             
@@ -99,13 +119,34 @@ class FilesHandler(BackupHandler):
     async def _backup_tar(self, dest: PathModel) -> None:
         sources = []
 
+        # relative to / so tar has no leading slash to strip and warn about, which would hide the real error
         for src in self._src_paths:
-            sources.append(src.path)
-
-        if not sources:
-            raise BackupHandlerError('No sources to archive', 1033)
+            sources.append(src.path.lstrip('/') or '.')
         
-        with FsAdapter.open(dest.join('archive.tar.gz'), 'wb') as f:
-            self._logger.info(f'Streaming archive from "{self._host}" to "{dest.path}"')
-            
-            await RemoteCmd.exec(['tar', 'czf', '-', *sources], self._host, stdout=f)
+        # tar never matches a trailing slash, and busybox tar matches names without the leading one
+        options = [f'--exclude={exclude.strip("/")}' for exclude in self._exclude]
+        
+        gnu_tar = await self._has_gnu_tar()
+        
+        # minimal systems (e.g. busybox) have a tar without these options
+        if gnu_tar:
+            self._logger.info('Using GNU tar, sparse files, ACLs and xattrs are kept')
+            options += ['--sparse', '--acls', '--xattrs']
+        else:
+            self._logger.info('tar on the host is not GNU tar, sparse files, ACLs and xattrs are not kept')
+        
+        self._logger.info(f'Streaming archive from "{self._host}" to "{dest.path}"')
+        
+        # gnu tar exits with 1 when a file changed while it was read (e.g. an active log), which is still archived; other tars use 1 for real errors
+        warning = await FsTransfer.stream(['tar', *options, '-C', '/', '-czf', '-', *sources], self._host, dest.join('archive.tar.gz'), ok_codes=(1,) if gnu_tar else ())
+        
+        if warning:
+            self._logger.warning(f'Some files changed while they were archived: {warning.splitlines()[0]}')
+    
+    async def _has_gnu_tar(self) -> bool:
+        try:
+            version = await CmdExec.exec(['tar', '--version'], host=self._host)
+        except CmdExecProcessError:
+            return False
+        
+        return 'GNU tar' in version

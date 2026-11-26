@@ -25,6 +25,11 @@ class ResultModel:
         return self._error
     
     @property
+    def error_message(self) -> str | None:
+        # some exceptions have no message (e.g. a bare TimeoutError), which would read as no error
+        return (str(self._error) or type(self._error).__name__) if self._error else None
+    
+    @property
     def elapsed(self) -> datetime.timedelta | None:
         return self._elapsed
     

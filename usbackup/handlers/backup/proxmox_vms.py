@@ -1,8 +1,7 @@
 from typing import Literal
 from pydantic import Field
-from usbackup.libraries.remote_cmd import RemoteCmd
 from usbackup.libraries.cmd_exec import CmdExec
-from usbackup.libraries.fs_adapter import FsAdapter
+from usbackup.libraries.fs_transfer import FsTransfer
 from usbackup.models.path import PathModel
 from usbackup.handlers.backup import HandlerBaseModel, BackupHandler, BackupHandlerError
 
@@ -39,7 +38,7 @@ class ProxmoxVmsHandler(BackupHandler):
         self._logger.info(f'Fetching VM list from "{self._host}"')
         
         try:
-            exec_ret = await RemoteCmd.exec(['qm', 'list'], self._host)
+            exec_ret = await CmdExec.exec(['qm', 'list'], host=self._host)
         except Exception as e:
             raise BackupHandlerError(f'Failed to fetch VM list: {e}', 1001)
         
@@ -85,7 +84,6 @@ class ProxmoxVmsHandler(BackupHandler):
         cmd_options = CmdExec.parse_cmd_options(cmd_options)
         file_name = f'vzdump-qemu-{vm}.{self._compression_types[self._compress]}'
 
-        with FsAdapter.open(dest.join(file_name), 'wb') as f:
-            self._logger.info(f'Streaming vzdump for VM {vm} from "{self._host}" to "{dest.path}"')
-            
-            await RemoteCmd.exec(['vzdump', str(vm), *cmd_options], self._host, stdout=f)
+        self._logger.info(f'Streaming vzdump for VM {vm} from "{self._host}" to "{dest.path}"')
+        
+        await FsTransfer.stream(['vzdump', str(vm), *cmd_options], self._host, dest.join(file_name))

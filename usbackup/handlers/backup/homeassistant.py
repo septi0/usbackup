@@ -1,6 +1,6 @@
 import json
-from usbackup.libraries.remote_cmd import RemoteCmd
-from usbackup.libraries.remote_sync import RemoteSync
+from usbackup.libraries.cmd_exec import CmdExec
+from usbackup.libraries.fs_transfer import FsTransfer
 from usbackup.models.path import PathModel
 from usbackup.handlers.backup import HandlerBaseModel, BackupHandler, BackupHandlerError
 
@@ -16,7 +16,7 @@ class HomeassistantHandler(BackupHandler):
     async def backup(self, dest: PathModel, dest_link: PathModel | None = None) -> None:
         self._logger.info(f'Generating backup archive on "{self._host}"')
         
-        result = await RemoteCmd.exec(['ha', 'backups', 'new', '--name', 'usbackup', '--raw-json', '--no-progress'], self._host)
+        result = await CmdExec.exec(['ha', 'backups', 'new', '--name', 'usbackup', '--raw-json', '--no-progress'], host=self._host)
         
         # convert result to json
         try:
@@ -38,7 +38,7 @@ class HomeassistantHandler(BackupHandler):
         try:
             self._logger.info(f'Copying "{archive_path}" to "{dest.path}"')
         
-            await RemoteSync.scp(archive_path, dest.join('archive.tar'))
+            await FsTransfer.copy(archive_path, dest.join('archive.tar'))
         finally:
             self._logger.info(f'Deleting backup archive on "{self._host}"')
         

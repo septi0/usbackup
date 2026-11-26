@@ -9,6 +9,25 @@ class SourceModel(BaseModel):
     
     model_config = ConfigDict(extra='forbid')
     
+    @field_validator('name', mode='after')
+    @classmethod
+    def validate_name(cls, name):
+        if name in ('', '.', '..') or '/' in name:
+            raise ValueError(f'Invalid source name "{name}": it is used as a folder name, so it can\'t be empty, ".", ".." or contain "/"')
+        
+        return name
+    
+    def required_tools(self) -> dict[str, str]:
+        """
+        Tools run on the backup server because of this source, with the reason for each.
+        """
+        tools = {'sshpass': f'source "{self.name}": host password'} if self.host.password else {}
+        
+        for handler in self.handlers:
+            tools.update({tool: f'source "{self.name}": {reason}' for tool, reason in handler.required_tools().items()})
+        
+        return tools
+    
     @field_validator('handlers', mode='after')
     @classmethod
     def validate_handlers(cls, handlers):

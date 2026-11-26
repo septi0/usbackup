@@ -8,6 +8,7 @@ import datetime
 import asyncio
 import json
 import re
+import shutil
 from logging.handlers import TimedRotatingFileHandler
 from dotenv import dotenv_values
 from usbackup.libraries.cleanup_queue import CleanupQueue
@@ -27,6 +28,8 @@ __all__ = ['UsBackupManager']
 class UsBackupManager:
     # like cron, clock changes of up to 3 hours (daylight saving time) are followed minute by minute, larger ones restart the schedule
     _max_clock_jump: int = 180
+    # tools usbackup runs on this server whatever the config, the others are declared by the config models (required_tools)
+    _core_tools: list[str] = ['sh', 'ssh', 'rsync', 'cat', 'mkdir', 'ls', 'rm', 'mv', 'ln', 'readlink', 'test']
     
     def __init__(self, *, log_file: str | None = None, log_level: str | None = None, config_file: str | None = None, alt_job: dict | None = None) -> None:
         self._pid_filepath: str = self._get_pid_filepath()
@@ -37,6 +40,18 @@ class UsBackupManager:
 
         self._datastore: Datastore = Datastore(datastore_filepath)
         self._cleanup: CleanupQueue = CleanupQueue(datastore=self._datastore, lock_dir=os.path.join(os.path.dirname(datastore_filepath), 'cleanup'))
+    
+    def check_tools(self) -> None:
+        """ Fail if a tool needed on this server, by usbackup itself or by the config, is missing."""
+        tools = {tool: 'core' for tool in self._core_tools}
+        
+        for model in [*self._model.sources, *self._model.storages, *self._model.jobs, *self._model.notifiers]:
+            tools.update(model.required_tools())
+        
+        missing = [f'{tool} ({reason})' for tool, reason in tools.items() if not shutil.which(tool)]
+        
+        if missing:
+            raise UsBackupRuntimeError(f'Missing tools on this server: {", ".join(missing)}')
     
     def run_once(self, job_name: str | None = None, *, limit: list[str] | None = None, exclude: list[str] | None = None) -> bool:
         """ Run a job once, without scheduling: the configured job with the given name, otherwise the job built from the command line. Returns True if the job completed successfully."""
@@ -58,7 +73,17 @@ class UsBackupManager:
     
     def run_forever(self) -> bool:
         """ Run the backup job forever, scheduling it every minute. Returns False if the service failed."""
-        return self._run_main(self._do_run_forever) is not False
+        # held until the cleanup jobs are done, so a new service never starts while this one still cleans up
+        pid_file = self._acquire_pid_file()
+        
+        if pid_file is None:
+            self._logger.error("Service is already running")
+            return False
+        
+        try:
+            return self._run_main(self._do_run_forever) is not False
+        finally:
+            self._release_pid_file(pid_file)
     
     def stats(self, format: str, size: bool = False) -> None:
         """ Get the current stats of the backup service, optionally with the size of the latest versions."""
@@ -355,50 +380,40 @@ class UsBackupManager:
         for job_model in job_models:
             jobs.append(self._job_factory(job_model))
         
-        # run as service
-        pid_file = self._acquire_pid_file()
+        self._logger.info(f'Starting service with pid {os.getpid()}')
 
-        if pid_file is None:
-            self._logger.error("Service is already running")
-            return False
+        last_minute = datetime.datetime.now().replace(second=0, microsecond=0) - datetime.timedelta(minutes=1)
 
-        try:
-            self._logger.info(f'Starting service with pid {os.getpid()}')
+        # every wall clock minute is checked once, like cron, also when daylight saving time moves the clock
+        while True:
+            now = datetime.datetime.now().replace(second=0, microsecond=0)
+            elapsed = int((now - last_minute).total_seconds() // 60)
 
-            last_minute = datetime.datetime.now().replace(second=0, microsecond=0) - datetime.timedelta(minutes=1)
+            if elapsed > self._max_clock_jump:
+                self._logger.warning(f'Clock jumped forward by {elapsed} minutes. Jobs due in the skipped minutes are not run')
+                asyncio.create_task(self._run_due_jobs(jobs, [now]))
+                last_minute = now
+            elif elapsed > 1:
+                # minutes skipped by a forward clock change or a short stall still get their jobs run, once
+                self._logger.warning(f'Clock jumped forward by {elapsed} minutes. Running the jobs due in the skipped minutes')
+                asyncio.create_task(self._run_due_jobs(jobs, [last_minute + datetime.timedelta(minutes=minute) for minute in range(1, elapsed + 1)]))
+                last_minute = now
+            elif elapsed == 1:
+                asyncio.create_task(self._run_due_jobs(jobs, [now]))
+                last_minute = now
+            elif elapsed < -self._max_clock_jump:
+                self._logger.warning(f'Clock jumped back by {-elapsed} minutes. The schedule continues from the new time')
+                asyncio.create_task(self._run_due_jobs(jobs, [now]))
+                last_minute = now
 
-            # every wall clock minute is checked once, like cron, also when daylight saving time moves the clock
-            while True:
-                now = datetime.datetime.now().replace(second=0, microsecond=0)
-                elapsed = int((now - last_minute).total_seconds() // 60)
+            # after a short backward change (e.g. daylight saving time ending) the minutes that already ran are not run again
 
-                if elapsed > self._max_clock_jump:
-                    self._logger.warning(f'Clock jumped forward by {elapsed} minutes. Jobs due in the skipped minutes are not run')
-                    asyncio.create_task(self._run_due_jobs(jobs, [now]))
-                    last_minute = now
-                elif elapsed > 1:
-                    # minutes skipped by a forward clock change or a short stall still get their jobs run, once
-                    self._logger.warning(f'Clock jumped forward by {elapsed} minutes. Running the jobs due in the skipped minutes')
-                    asyncio.create_task(self._run_due_jobs(jobs, [last_minute + datetime.timedelta(minutes=minute) for minute in range(1, elapsed + 1)]))
-                    last_minute = now
-                elif elapsed == 1:
-                    asyncio.create_task(self._run_due_jobs(jobs, [now]))
-                    last_minute = now
-                elif elapsed < -self._max_clock_jump:
-                    self._logger.warning(f'Clock jumped back by {-elapsed} minutes. The schedule continues from the new time')
-                    asyncio.create_task(self._run_due_jobs(jobs, [now]))
-                    last_minute = now
+            current = datetime.datetime.now()
+            time_left = (current.replace(second=0, microsecond=0) + datetime.timedelta(minutes=1) - current).total_seconds()
 
-                # after a short backward change (e.g. daylight saving time ending) the minutes that already ran are not run again
+            self._logger.debug(f'Next run in {time_left} s')
 
-                current = datetime.datetime.now()
-                time_left = (current.replace(second=0, microsecond=0) + datetime.timedelta(minutes=1) - current).total_seconds()
-
-                self._logger.debug(f'Next run in {time_left} s')
-
-                await asyncio.sleep(time_left)
-        finally:
-            self._release_pid_file(pid_file)
+            await asyncio.sleep(time_left)
 
     def _acquire_pid_file(self) -> int | None:
         """

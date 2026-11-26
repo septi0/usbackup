@@ -1,0 +1,113 @@
+# Changelog
+
+User-visible changes per release. Read the "Upgrading" notes before updating a running setup.
+
+## 2.12.0 (unreleased)
+
+Upgrading:
+
+- UniFi and FTPS now check TLS certificates. If your controller or FTP server uses a self-signed certificate (the UniFi OS default), add `verify_tls: false` to the handler, or its backups will fail.
+- `files` handlers need a `limit` now. Leaving it out used to mean the whole `/`, which never worked because of `/proc`, `/sys` and `/dev`. For a full system, use `limit: [/]` and exclude those.
+- New source folders on a storage are created with mode 700, so only root can get into the backups. Existing folders aren't changed. Lock them once by hand, on local and remote storages: `chmod 700 <storage>/<source>` for each source.
+- `configtest`, `run`, `prune` and `daemon` now stop if a tool they need is missing on the backup server (for example `sshpass` for a host with a password).
+- SELinux labels aren't copied anymore. Run `restorecon -R` on restored paths on SELinux hosts.
+
+Added:
+
+- Encrypted archive replications for offsite copies: `encrypt_to` (age or SSH public keys) or `encrypt_password` (gpg).
+- `bwlimit` for replication jobs (incremental and full modes).
+- `verify_tls` for the `unifi` and `ftp` handlers, and `server: host:port` for FTP.
+- Startup check for the tools your config needs.
+
+Changed:
+
+- `files` archives and archive replications keep sparse files, ACLs and xattrs when GNU tar is available. Extract them with `tar --acls --xattrs -xzf`.
+- Files that vanish or change while they're being backed up (rotated logs, temp files) are logged as warnings instead of failing the whole backup. Unreadable files still fail it.
+- Sources aren't pinged before a backup anymore, so hosts that block ping work.
+- Error messages are cut to 20 lines in stats, logs and reports.
+- A full disk is reported as such, also when streaming from a remote host.
+- Packaging moved to `pyproject.toml` and `setup.py` is gone. Install with pip as before (see the README); `python setup.py install` no longer works.
+
+Fixed:
+
+- Security: a malicious FTP server could write files outside the backup folder.
+- Security: a compromised source could plant a setuid program that local users on the backup server could run (fixed by the 700 folders above).
+- `files` archive mode failed for local sources and ignored `exclude`.
+- Implicit FTPS didn't work with vsftpd and pure-ftpd.
+- An unresponsive FTP server hung the backup forever. It now gives up after 30 to 60 seconds.
+- Source names like `..` or `a/b` were accepted and could write outside the storage. `configtest` rejects them now.
+- The service removed its pid file before it finished cleaning up.
+
+## 2.11.1
+
+- Fixed explicit FTPS with pure-ftpd: data connections start TLS after the transfer command.
+
+## 2.11.0
+
+- FTP explicit TLS mode (`tls_mode: explicit`, AUTH TLS on port 21).
+
+## 2.10.0
+
+- New `command` handler: stores the output of any command, like a database dump. Output can be compressed, and unchanged outputs are hard-linked to the previous version.
+
+## 2.9.3
+
+- Sparse files stay sparse in `files` backups and replications.
+- `zfs_datasets` sends blocks as stored on disk (`zfs send -Lec`) by default.
+- `proxmox_vms` compresses with several threads (`zstd_threads`, half the cores by default).
+- Fixed `bwlimit` for `proxmox_vms`.
+
+## 2.9.2
+
+- `unifi` and `ftp` require `server`, so `configtest` reports it when it's missing.
+
+## 2.9.1
+
+- `zfs_datasets` sends compressed streams by default. Set `compressed: false` for the old format.
+
+## 2.9.0
+
+- New `healthcheck` command for monitoring.
+- `stats` keeps the time of the last successful run.
+
+## 2.8.3
+
+- `stats --size` shows the size of the latest versions.
+
+## 2.8.2
+
+- `schedule: manual` for jobs that only run with `run --job`.
+
+## 2.8.1
+
+- `stats` shows version counts and replication results, and hides removed sources and storages.
+
+## 2.8.0
+
+- `run --job` runs a configured job by hand.
+- New `prune` command, with `--dry-run`.
+
+## 2.7.2
+
+- `configtest` reports jobs that point to storages or sources that don't exist.
+
+## 2.7.1
+
+- Weekly retention uses ISO weeks.
+- Daylight saving time changes are handled like cron does.
+- A version folder that already exists is never reused.
+
+## 2.7.0
+
+Upgrading: stop the service before updating and start it again afterwards.
+
+- Cron schedules follow standard cron rules. Weekdays count from Sunday (`0` or `7`), so schedules using the weekday field now run one day earlier than before, on the day you meant. Lists (`0,30`) work, and invalid values are rejected by `configtest`.
+- `run` and `daemon` exit with a non-zero code on failure.
+- An empty `retention_policy: {}` is now a config error instead of deleting everything but the latest version.
+- Replication only copies the latest successful version of each source (the one `latest` points to). Storages from older versions need one successful backup first.
+- Remote storages can only be replication destinations.
+- New: per-source retention, replication to remote hosts over SSH, crash-safe locks and cleanup.
+
+## 2.0
+
+The config format and the folder layout changed and aren't compatible with 1.x. Version 1.x is still available in the `legacy` branch.

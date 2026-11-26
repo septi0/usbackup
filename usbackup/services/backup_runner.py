@@ -1,7 +1,6 @@
 import logging
 import datetime
-from usbackup.libraries.cmd_exec import CmdExec
-from usbackup.libraries.fs_adapter import FsAdapter
+from usbackup.libraries.fs import Fs
 from usbackup.libraries.cleanup_queue import CleanupQueue
 from usbackup.models.version import BackupVersionModel
 from usbackup.models.retention_policy import RetentionPolicyModel
@@ -19,10 +18,6 @@ class BackupRunner(Runner):
         super().__init__(context, retention_policy, cleanup=cleanup, logger=logger)
         
     async def run(self) -> ResultModel:
-        # test connection to host
-        if not await CmdExec.is_host_reachable(self._context.host):
-            raise UsBackupRuntimeError(f'Host "{self._context.host}" is not reachable')
-        
         await self._context.ensure_destination()
         
         if not await self._acquire_lock():
@@ -93,9 +88,9 @@ class BackupRunner(Runner):
                 self._logger.info(f'Using "{dest_link}" as dest link for "{handler.handler}" handler')
                 handler_dest_link = dest_link.join(handler.handler)
                 
-            if not await FsAdapter.exists(handler_dest, 'd'):
+            if not await Fs.exists(handler_dest, 'd'):
                 self._logger.info(f'Creating handler directory "{handler_dest}"')
-                await FsAdapter.mkdir(handler_dest)
+                await Fs.mkdir(handler_dest)
             
             self._logger.info(f'Performing backup via "{handler.handler}" handler')
             await handler.backup(handler_dest, handler_dest_link)
