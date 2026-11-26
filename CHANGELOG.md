@@ -2,7 +2,26 @@
 
 User-visible changes per release. Read the "Upgrading" notes before updating a running setup.
 
-## 2.12.0 (unreleased)
+## 3.0.0 (unreleased)
+
+Upgrading:
+
+- `replication_mode` is gone, along with the `full` and `archive` modes and `encrypt_to`/`encrypt_password`. Replications to plain storages are always incremental. For encrypted copies, replicate to a restic storage (`restic+local`, `restic+sftp` or `restic+s3`) with an `encryption_password`. `configtest` rejects the old options.
+- Old archive or full replicas stay where they are. UsBackup doesn't manage them anymore, so delete them by hand once the new replica is in place.
+- Passwords don't go in the host or path anymore (`user:password@host`). Move them to the new `auth_secret` option of the source or storage. `configtest` tells you where.
+- Storage folders aren't created anymore, only the source folders inside them. A missing storage folder fails the run, so an unmounted disk can't fill the system disk. Existing setups are fine. For a removable disk, point the storage at a folder on the disk rather than the mount point, or this doesn't protect it.
+- Restic storages need UsBackup to run as root. The startup check says so.
+
+Added:
+
+- Restic storages for replicas: encrypted and deduplicated, on a disk, an SFTP server or S3 compatible storage (HTTPS endpoints). Needs restic 0.17 or newer.
+- `auth_secret` for sources and storages, so passwords and keys with any characters work.
+
+Changed:
+
+- The `--replication-mode` and `--encrypt-to` options of `usbackup run` are gone.
+
+## 2.12.0
 
 Upgrading:
 

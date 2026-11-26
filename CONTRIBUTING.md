@@ -8,7 +8,7 @@ These apply to every change:
 
 - It should solve a real problem. If the value of a feature isn't clear, it doesn't go in.
 - Keep the config simple. One YAML file, and `configtest` should catch every mistake it can, with an error that says what to fix.
-- Backups must be restorable without UsBackup, with common tools like `rsync`, `tar`, `zfs receive`, `qmrestore` or `age`. No format of our own.
+- Backups must be restorable without UsBackup, with common tools like `rsync`, `tar`, `zfs receive`, `qmrestore` or `restic`. No format of our own.
 - Nothing gets installed on the hosts being backed up. They only need SSH and the tools a handler uses.
 - Safe by default. A version is either complete or gone, a failed run cleans up after itself (also after a crash), and secrets never end up on a command line or in a log.
 - Prefer the simple solution. No options or safeguards for cases that don't realistically happen.
@@ -57,7 +57,7 @@ For each source, a run takes a lock on `<storage>/<source>/`, creates an empty v
 
 Anything that has to be undone (a lock, a half-written version, a ZFS snapshot left on a host) goes into the cleanup queue first. It runs at exit, and after a crash the next start runs it. So a `kill -9` at the worst moment still ends up clean.
 
-Replication works the same way, with the latest version of a local storage as its input and another local or SSH storage as the destination.
+Replication works the same way, with the latest version of a local storage as its input and another local or SSH storage as the destination. On a restic storage, each source becomes a snapshot tagged with its name instead of a version folder, and the lock lives on the backup server.
 
 ## Conventions
 
@@ -74,6 +74,10 @@ Replication works the same way, with the latest version of a local storage as it
 - Names that come from a host (FTP listings, command output) can't be trusted. Check they stay inside the destination before joining them to a local path.
 - rsync exit code 24 (a file vanished) and GNU tar exit code 1 (a file changed while being read) are warnings, not failures. Accept them only from the command that reads the source: the writer's `cat` also exits with 1 when the disk is full. BusyBox tar uses 1 for real errors.
 - rsync copies a folder's contents only with a trailing slash on the source path.
+- Restic matches files with the previous snapshot by path and ctime. Every version is a new folder of hard links, which changes both, so a version is bind-mounted at a fixed path per source (in a private mount namespace) and backed up with `--ignore-ctime`. Otherwise every file is read again on each run.
+- Two `restic init` at the same time damage the new repository, and `forget`, `prune` and `check` lock the whole repository. So a job creates the repository before its sources start, and forgets snapshots after they all finished, one source at a time.
+- Restic retries S3 errors (missing bucket, wrong keys) for about 15 minutes before it fails. A missing bucket is not "repository does not exist" (exit code 10), so it's never created for you.
+- A storage folder is never created, only the source folders inside it. An unmounted disk then fails the run instead of filling the system disk.
 - The daemon and a manual `run` can work on the same storage at the same time. The per-source lock keeps them apart, so every write to a source folder has to happen under it.
 
 ## Releases

@@ -8,9 +8,12 @@ sources:
   # A host to back up. Each source gets its own folder on every storage.
   - name: host1
 
-    # [user[:password]@]host[:port]. Use "localhost" for the backup server itself.
-    # Use SSH keys: a password works, but it's stored here in plain text.
+    # [user@]host[:port]. Use "localhost" for the backup server itself.
     host: root@host1:22
+
+    # SSH password, only if the host has no key (needs sshpass). Use SSH keys:
+    # a password works, but it's stored in plain text.
+    # auth_secret: ${HOST1_PASSWORD}
 
     handlers:
     # Files and folders. Modes: incremental (default, unchanged files are
@@ -88,14 +91,28 @@ sources:
       verify_tls: true
 
 storages:
-  # A local folder for backups.
+  # A local folder for backups. It must exist, UsBackup only creates the folders
+  # inside it. For a removable disk use a folder on the disk, not the mount point.
   - name: storage1
     path: /data/backup
 
   # A remote server over SSH, for replicas only. It needs rsync. Connect as root,
-  # otherwise rsync loses file owners on the remote.
+  # otherwise rsync loses file owners on the remote. auth_secret works here too.
   - name: storage2
     path: ssh://root@backup-host:22/srv/backup
+
+  # A restic repository, for replicas you want encrypted: on a disk (restic+local),
+  # an SFTP server (restic+sftp://user@host:port/path) or S3 compatible storage.
+  # Needs restic 0.17 or newer on the backup server.
+  - name: storage3
+    path: restic+s3://AKIAEXAMPLEKEYID@s3.eu-central-1.amazonaws.com/my-bucket/usbackup?region=eu-central-1
+    # The S3 secret key (or the SSH password for restic+sftp). Leave it out to use
+    # the AWS credentials file. Create the bucket first, the repository is created in it.
+    # The endpoint must use HTTPS.
+    auth_secret: ${S3_SECRET}
+    # Encrypts the repository. Keep a copy somewhere else: without it the
+    # replicas can't be restored.
+    encryption_password: ${STORAGE3_PASSWORD}
 
 jobs:
   # A backup job: which sources go to which storage, and when.
@@ -144,17 +161,11 @@ jobs:
     dest: storage2
     schedule: 0 5 * * *
 
-    # incremental (default, only changes are sent), full or archive (one tar.gz).
-    replication_mode: incremental
+    # Only changes are sent: rsync with hard links to a plain storage, a new
+    # snapshot on a restic storage.
 
-    # Bandwidth limit in KiB/s, incremental and full modes only.
+    # Bandwidth limit in KiB/s (optional).
     bwlimit:
-
-    # For archive mode only: encrypt before upload, for a destination you don't trust.
-    # Either age or SSH public keys (needs age on the backup server)...
-    # encrypt_to: [age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p]
-    # ...or a password (needs gpg on the backup server).
-    # encrypt_password: ${OFFSITE_PASSWORD}
 
     retention_policy:
       daily: 14

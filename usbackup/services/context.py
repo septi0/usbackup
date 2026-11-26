@@ -18,6 +18,7 @@ class ContextService:
         self._name: str = source.name
         self._host: HostModel = source.host
         self._handlers: list[HandlerBaseModel] = source.handlers
+        self._storage_path: PathModel = storage.path
         self._destination: PathModel = storage.path.join(source.name)
         self._version_format: str = '%Y_%m_%d-%H_%M_%S'
         # versions are renamed with this prefix before removal, so an interrupted removal never looks like a version
@@ -135,8 +136,15 @@ class ContextService:
             if await Fs.exists(latest_link):
                 await Fs.rm(latest_link)
 
+    async def destination_exists(self) -> bool:
+        return await Fs.exists(self._destination, 'd')
+
     async def ensure_destination(self) -> None:
         if not await Fs.exists(self._destination, 'd'):
+            # the storage folder itself is never created, so an unmounted disk fails the run instead of filling the system disk
+            if not await Fs.exists(self._storage_path, 'd'):
+                raise UsBackupRuntimeError(f'Storage folder "{self._storage_path}" does not exist (is the disk mounted?). Create it once by hand for a new storage')
+            
             self._logger.info(f'Creating context directory "{self._destination}"')
             # backups keep setuid files, devices and permissions of the source, so only root may enter them
             await Fs.mkdir(self._destination, '700')

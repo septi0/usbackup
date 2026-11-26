@@ -56,13 +56,13 @@ class FsTransfer:
         return await CmdExec.exec([*cmd_prefix, "rsync", *cmd_options, src_path, dst_path], env=CmdExec.gen_ssh_env(remote) if remote else None)
 
     @classmethod
-    async def stream(cls, cmd: list, host: HostModel, dst: PathModel, *, filters: list[list] = [], pass_fds: tuple[int, ...] = (), ok_codes: tuple[int, ...] = (), reuse_ssh: bool = False) -> str:
+    async def stream(cls, cmd: list, host: HostModel, dst: PathModel, *, ok_codes: tuple[int, ...] = (), reuse_ssh: bool = False) -> str:
         """
-        Write the output of cmd, run on host, into the file at dst, through the local filters (e.g. encryption). Each side can be local or remote.
+        Write the output of cmd, run on host, into the file at dst. Each side can be local or remote.
         Exit codes of cmd in ok_codes count as success, its error output is then returned as a warning.
         """
         # the path is passed as an argument so it is never interpreted by the shell
-        return await CmdExec.pipe(cmd, ["sh", "-c", 'cat > "$1"', "sh", dst.path], src_host=host, dst_host=dst.host, filters=filters, pass_fds=pass_fds, src_ok_codes=ok_codes, reuse_ssh=reuse_ssh)
+        return await CmdExec.pipe(cmd, ["sh", "-c", 'cat > "$1"', "sh", dst.path], src_host=host, dst_host=dst.host, src_ok_codes=ok_codes, reuse_ssh=reuse_ssh)
 
     @classmethod
     async def copy(cls, src: PathModel, dst: PathModel, *, reuse_ssh: bool = False) -> None:

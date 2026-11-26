@@ -1,6 +1,6 @@
 from usbackup.libraries.fs_transfer import FsTransfer
 from usbackup.models.path import PathModel
-from usbackup.handlers.backup import HandlerBaseModel, BackupHandler, BackupHandlerError
+from usbackup.handlers.backup import HandlerBaseModel, BackupHandler
 
 class TruenasHandlerModel(HandlerBaseModel):
     handler: str = 'truenas'

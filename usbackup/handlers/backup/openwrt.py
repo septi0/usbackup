@@ -1,7 +1,7 @@
 from usbackup.libraries.cmd_exec import CmdExec
 from usbackup.libraries.fs_transfer import FsTransfer
 from usbackup.models.path import PathModel
-from usbackup.handlers.backup import HandlerBaseModel, BackupHandler, BackupHandlerError
+from usbackup.handlers.backup import HandlerBaseModel, BackupHandler
 
 class OpenwrtHandlerModel(HandlerBaseModel):
     handler: str = 'openwrt'

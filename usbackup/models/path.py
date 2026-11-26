@@ -8,7 +8,7 @@ from usbackup.models.host import HostModel
 class PathModel(BaseModel):
     path: str
     host: HostModel
-    protocol: Literal["local_fs", "ssh"] | None = None
+    protocol: Literal["local_fs", "ssh", "restic+local", "restic+sftp", "restic+s3"] | None = None
     params: dict[str, str] = {}
 
     model_config = ConfigDict(extra='forbid')
@@ -46,13 +46,28 @@ class PathModel(BaseModel):
         if values.protocol is None:
             values.protocol = "local_fs" if values.host.local else "ssh"
             
-        if values.protocol == "local_fs" and not values.host.local:
-            raise ValueError('Local filesystem protocol can only be used with local host')
+        if values.is_local and not values.host.local:
+            raise ValueError(f'The "{values.protocol}" protocol can only be used with local host')
         
-        if values.protocol != "local_fs" and values.host.local:
-            raise ValueError('Remote protocols cannot be used with local host')
+        if not values.is_local and values.host.local:
+            raise ValueError(f'The "{values.protocol}" protocol cannot be used with local host')
+        
+        # params are passed to the restic backend, any other is a typo
+        if values.is_restic:
+            unknown_params = set(values.params) - ({'region'} if values.protocol == 'restic+s3' else set())
+
+            if unknown_params:
+                raise ValueError(f'Unknown path parameters for "{values.protocol}": {", ".join(sorted(unknown_params))}')
             
         return values
+
+    @property
+    def is_local(self) -> bool:
+        return self.protocol in ("local_fs", "restic+local")
+    
+    @property
+    def is_restic(self) -> bool:
+        return self.protocol is not None and self.protocol.startswith("restic+")
 
     def join(self, path: str) -> 'PathModel':
         model = self.model_copy()
@@ -61,7 +76,7 @@ class PathModel(BaseModel):
         return model
 
     def __str__(self) -> str:
-        if self.protocol == "local_fs":
+        if self.is_local:
             return self.path
         else:
             return f'{self.host}{self.path}'

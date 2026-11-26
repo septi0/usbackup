@@ -62,15 +62,15 @@ class UsBackupModel(BaseModel):
             if unknown_sources:
                 raise ValueError(f'Job "{job.name}" sources retention policy references inexistent sources: {", ".join(unknown_sources)}')
         
-        # ensure that remote storages are only used as replication destinations
+        # ensure that remote and restic storages are only used as replication destinations
         storages = {storage.name: storage for storage in values.storages}
         for job in values.jobs:
             dest = storages.get(job.dest)
             if job.type == 'backup' and dest and dest.path.protocol != 'local_fs':
-                raise ValueError(f'Job "{job.name}" backs up to remote storage "{job.dest}". Remote storages can only be used as replication destinations')
+                raise ValueError(f'Job "{job.name}" backs up to storage "{job.dest}". Backups need a plain local storage, the others can only be used as replication destinations')
             
             replicate = storages.get(job.replicate) if job.replicate else None
             if job.type == 'replication' and replicate and replicate.path.protocol != 'local_fs':
-                raise ValueError(f'Job "{job.name}" replicates from remote storage "{job.replicate}". Replication sources must be local storages')
+                raise ValueError(f'Job "{job.name}" replicates from storage "{job.replicate}". Replication sources must be plain local storages')
         
         return values

@@ -14,6 +14,7 @@ from dotenv import dotenv_values
 from usbackup.libraries.cleanup_queue import CleanupQueue
 from usbackup.libraries.cmd_exec import CmdExec
 from usbackup.libraries.datastore import Datastore
+from usbackup.libraries.restic import Restic, ResticError
 from usbackup.models.usbackup import UsBackupModel
 from usbackup.models.job import JobModel
 from usbackup.models.source import SourceModel
@@ -40,6 +41,7 @@ class UsBackupManager:
 
         self._datastore: Datastore = Datastore(datastore_filepath)
         self._cleanup: CleanupQueue = CleanupQueue(datastore=self._datastore, lock_dir=os.path.join(os.path.dirname(datastore_filepath), 'cleanup'))
+        self._configure_restic()
     
     def check_tools(self) -> None:
         """ Fail if a tool needed on this server, by usbackup itself or by the config, is missing."""
@@ -52,6 +54,17 @@ class UsBackupManager:
         
         if missing:
             raise UsBackupRuntimeError(f'Missing tools on this server: {", ".join(missing)}')
+        
+        if 'restic' in tools:
+            try:
+                Restic.check_version()
+            except ResticError as e:
+                raise UsBackupRuntimeError(str(e))
+            
+            # versions are bind-mounted for restic, which only root can do
+            if os.getuid() != 0:
+                restic_storages = [storage.name for storage in self._model.storages if storage.path.is_restic]
+                raise UsBackupRuntimeError(f'Restic storages ({", ".join(restic_storages)}) need UsBackup to run as root')
     
     def run_once(self, job_name: str | None = None, *, limit: list[str] | None = None, exclude: list[str] | None = None) -> bool:
         """ Run a job once, without scheduling: the configured job with the given name, otherwise the job built from the command line. Returns True if the job completed successfully."""
@@ -166,6 +179,17 @@ class UsBackupManager:
             return os.path.join(os.environ['XDG_RUNTIME_DIR'], 'usbackup', 'ssh')
         
         return os.path.expanduser('~/.usbackup/ssh')
+    
+    def _configure_restic(self) -> None:
+        # the cache only speeds up runs and is rebuilt from the repository, the locks live next to it
+        if self._is_venv():
+            base_dir = os.path.join(sys.prefix, 'var', 'cache')
+        elif os.getuid() == 0:
+            base_dir = '/var/cache/usbackup'
+        else:
+            base_dir = os.path.expanduser('~/.cache/usbackup')
+        
+        Restic.configure(cache_dir=os.path.join(base_dir, 'restic'), lock_dir=os.path.join(base_dir, 'locks'), mount_dir=os.path.join(os.path.dirname(self._get_ssh_control_dir()), 'restic'))
     
     def _is_venv(self) -> bool:
         return sys.prefix != getattr(sys, 'base_prefix', sys.prefix)

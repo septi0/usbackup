@@ -2,7 +2,6 @@ import logging
 import datetime
 from usbackup.libraries.fs import Fs
 from usbackup.libraries.cleanup_queue import CleanupQueue
-from usbackup.models.version import BackupVersionModel
 from usbackup.models.retention_policy import RetentionPolicyModel
 from usbackup.models.result import ResultModel
 from usbackup.models.path import PathModel

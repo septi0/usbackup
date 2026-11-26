@@ -1,10 +1,11 @@
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 from usbackup.handlers import handler_model_factory
 from usbackup.models.host import HostModel
 
 class SourceModel(BaseModel):
     name: str
     host: HostModel
+    auth_secret: str | None = None
     handlers: list
     
     model_config = ConfigDict(extra='forbid')
@@ -21,7 +22,7 @@ class SourceModel(BaseModel):
         """
         Tools run on the backup server because of this source, with the reason for each.
         """
-        tools = {'sshpass': f'source "{self.name}": host password'} if self.host.password else {}
+        tools = {'sshpass': f'source "{self.name}": auth_secret'} if self.host.password else {}
         
         for handler in self.handlers:
             tools.update({tool: f'source "{self.name}": {reason}' for tool, reason in handler.required_tools().items()})
@@ -50,3 +51,14 @@ class SourceModel(BaseModel):
             raise ValueError(f'Command handlers write the same file: {", ".join(duplicates)}')
         
         return parsed_values
+    
+    @model_validator(mode='after')
+    @classmethod
+    def validate_after(cls, values):
+        if values.auth_secret:
+            if values.host.local:
+                raise ValueError(f'Source "{values.name}": "auth_secret" only applies to remote hosts')
+            
+            values.host.password = values.auth_secret
+        
+        return values

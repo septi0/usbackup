@@ -72,9 +72,9 @@ class CmdExec:
         return result
     
     @classmethod
-    async def pipe(cls, src_cmd: list, dst_cmd: list, *, src_host: HostModel | None = None, dst_host: HostModel | None = None, reuse_ssh: bool = False, filters: list[list] = [], pass_fds: tuple[int, ...] = (), src_ok_codes: tuple[int, ...] = ()) -> str:
+    async def pipe(cls, src_cmd: list, dst_cmd: list, *, src_host: HostModel | None = None, dst_host: HostModel | None = None, reuse_ssh: bool = False, src_ok_codes: tuple[int, ...] = ()) -> str:
         """
-        Pipe the stdout of src_cmd into stdin of dst_cmd, through the filters, which run locally in between with pass_fds open.
+        Pipe the stdout of src_cmd into stdin of dst_cmd.
         Each end can optionally run on a remote host via SSH, connection reuse only applies to dst_host.
         Exit codes of src_cmd in src_ok_codes count as success, its error output is then returned as a warning.
         """
@@ -89,19 +89,19 @@ class CmdExec:
             dst_cmd = cls.gen_ssh_cmd(dst_cmd, dst_host, reuse=reuse_ssh)
             dst_env = cls.gen_ssh_env(dst_host)
 
-        stages = [(src_cmd, src_env, ()), *[(cmd, None, pass_fds) for cmd in filters], (dst_cmd, dst_env, ())]
+        stages = [(src_cmd, src_env), (dst_cmd, dst_env)]
         
-        logging.debug(f'Piping: {" | ".join(str(cmd) for cmd, _, _ in stages)}')
+        logging.debug(f'Piping: {" | ".join(str(cmd) for cmd, _ in stages)}')
 
         processes = []
         stdin = None
 
         try:
-            for index, (cmd, env, fds) in enumerate(stages):
+            for index, (cmd, env) in enumerate(stages):
                 r_fd, w_fd = os.pipe() if index < len(stages) - 1 else (None, None)
                 
                 try:
-                    processes.append(await asyncio.create_subprocess_exec(*cmd, stdin=stdin, stdout=w_fd, stderr=asyncio.subprocess.PIPE, env=env, pass_fds=fds))
+                    processes.append(await asyncio.create_subprocess_exec(*cmd, stdin=stdin, stdout=w_fd, stderr=asyncio.subprocess.PIPE, env=env))
                 finally:
                     # the child has its own copies, the parent keeps only the read end for the next command
                     for fd in (stdin, w_fd):
@@ -123,7 +123,7 @@ class CmdExec:
             raise
 
         src_code, src_err = processes[0].returncode, results[0][1]
-        failed = [(cmd, process.returncode, err) for index, ((cmd, _, _), process, (_, err)) in enumerate(zip(stages, processes, results)) if process.returncode != 0 and not (index == 0 and process.returncode in src_ok_codes)]
+        failed = [(cmd, process.returncode, err) for index, ((cmd, _), process, (_, err)) in enumerate(zip(stages, processes, results)) if process.returncode != 0 and not (index == 0 and process.returncode in src_ok_codes)]
 
         # a failing command breaks the pipe of the ones before it (locally a signal, over ssh an exit code), never the ones after it
         if failed:

@@ -2,7 +2,7 @@
 
 UsBackup backs up your servers from one place. It runs on a backup machine and pulls the data in, over SSH for servers and over their own protocols for devices like UniFi controllers or FTP servers: files, ZFS datasets, Proxmox VMs, database dumps and the configs of OpenWrt, TrueNAS, Home Assistant and UniFi. There's no agent to install on the hosts you back up: they only need SSH and the usual tools for what you back up, like `rsync` for files.
 
-Every run creates a new version on disk. Unchanged files are hard-linked to the previous version, so keeping a lot of history costs little space. Old versions are cleaned up by a retention policy, and the latest one can be replicated to a second disk or another server, encrypted if you don't trust where it's going.
+Every run creates a new version on disk. Unchanged files are hard-linked to the previous version, so keeping a lot of history costs little space. Old versions are cleaned up by a retention policy, and the latest one can be replicated to a second disk, another server or cloud storage, encrypted with restic if you don't trust where it's going.
 
 ## Features
 
@@ -10,7 +10,7 @@ Every run creates a new version on disk. Unchanged files are hard-linked to the 
 - ZFS datasets, Proxmox VMs, database dumps or the output of any command
 - OpenWrt, TrueNAS, Home Assistant and UniFi configs, FTP/FTPS servers
 - Retention policies (last, hourly, daily, weekly, monthly, yearly), per job or per source
-- Replication to another disk or to a remote server over SSH, optionally encrypted
+- Replication to another disk, a remote server over SSH, or an encrypted restic repository (disk, SFTP, S3)
 - Cron-like schedules, or jobs you run by hand
 - Email and Slack reports, a `healthcheck` command for monitoring
 - One YAML config file, checked with `usbackup configtest`
@@ -20,10 +20,11 @@ Every run creates a new version on disk. Unchanged files are hard-linked to the 
 On the backup server:
 
 - Python 3.10 or newer
-- `ssh`, `rsync` and `tar`
+- `ssh` and `rsync`
+- `tar`, only for `files` archive mode on the backup server itself (`host: localhost`)
 - `sshpass`, only for hosts that use a password instead of a key
 - `zstd` or `gzip`, only if a `command` handler compresses its output
-- `age` or `gpg`, only for encrypted replications
+- `restic` 0.17 or newer, only for restic storages
 
 On the hosts you back up, only SSH and whatever the handler uses: `rsync` for files, `zfs` for datasets, `vzdump` on Proxmox, and so on.
 
@@ -61,7 +62,7 @@ venv/bin/python run.py --help
    ssh root@web1.lan true
    ```
 
-2. Create `/etc/usbackup/config.yml`:
+2. Create the storage folder, `mkdir -p /data/backup` (UsBackup creates the folders inside it, but never the storage folder itself), and `/etc/usbackup/config.yml`:
 
    ```yaml
    sources:
@@ -103,17 +104,17 @@ venv/bin/python run.py --help
 The config has four parts:
 
 - `sources`: the hosts to back up, and what to back up on each (the handlers)
-- `storages`: where backups go, a local path or a remote server for replicas
+- `storages`: where backups go, a local path, or for replicas a remote server or a restic repository
 - `jobs`: which sources go to which storage, when, and how many versions to keep
 - `notifiers`: where reports are sent after a job
 
 UsBackup looks for the config in `/etc/usbackup/config.yml`, `/etc/opt/usbackup/config.yml` and `~/.config/usbackup/config.yml`, or wherever `--config` points.
 
-Hosts are written as `[user[:password]@]host[:port]`, for example `root@nas.lan:2222`. Use `localhost` for the backup server itself. Use SSH keys: passwords work, but they sit in the config in plain text.
+Hosts are written as `[user@]host[:port]`, for example `root@nas.lan:2222`. Use `localhost` for the backup server itself. Use SSH keys. If a host only takes a password, put it in `auth_secret` (on the source, or on the storage for remote storages): it works, but it sits in the config in plain text.
 
 Passwords and tokens can go in a `secrets.env` file next to the config, one `NAME=value` per line, and be used in the config as `${NAME}`.
 
-Backups end up in `<storage>/<source>/<date>/`, with a `latest` link to the newest one that finished. Only root can open the source folders, because backups keep the permissions and setuid programs of the hosts they come from.
+Backups end up in `<storage>/<source>/<date>/`, with a `latest` link to the newest one that finished. The storage folder has to exist: if it's missing, the run fails instead of creating it, so an unmounted disk never fills the system disk. For a removable disk, point the storage at a folder on the disk (`/mnt/usb/backup`), not at the mount point. Only root can open the source folders, because backups keep the permissions and setuid programs of the hosts they come from.
 
 ## Common tasks
 
@@ -148,27 +149,31 @@ jobs:
 
 The remote needs `rsync`. Connect as root, otherwise rsync silently loses file owners there. You can limit what that key may do in the remote `authorized_keys`, for example `from="<backup server ip>",restrict ssh-ed25519 ...`.
 
-The default `incremental` mode only sends what changed. `full` copies everything each time, and `archive` packs each version into one `archive.tar.gz`.
+Only what changed is sent, and unchanged files are hard-linked to the previous replica.
 
-### Encrypt offsite copies
+### Encrypted offsite copies
 
-If you don't trust the remote (a VPS, a cloud server), use `replication_mode: archive` and encrypt the archive before it leaves the backup server:
+If you don't trust where the copies go (a USB disk, a VPS, cloud storage), replicate to a [restic](https://restic.net) repository instead. Restic encrypts everything and stores unchanged data only once, however many versions you keep:
 
 ```yaml
-    replication_mode: archive
-    encrypt_to: [age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p]
+storages:
+  - name: cloud
+    path: restic+s3://AKIAEXAMPLEKEYID@s3.eu-central-1.amazonaws.com/my-bucket/usbackup?region=eu-central-1
+    auth_secret: ${S3_SECRET}
+    encryption_password: ${CLOUD_PASSWORD}
 ```
 
-`encrypt_to` takes age or SSH public keys. The backup server only ever has the public key, so it can't read the copies itself. Create the key on another machine with `age-keygen -o key.txt` and keep it safe in two places: without it, the copies can't be restored. To protect the key with a password: `age-keygen | age -p > key.txt.age`.
+Use it as the `dest` of a replication job, like any other storage. The repository is created on the first run. For S3, create the bucket first. The endpoint must use HTTPS. Keep a copy of `encryption_password` somewhere other than the backup server: without it, the copies can't be restored.
 
-If you'd rather use a password, set `encrypt_password: ${OFFSITE_PASSWORD}` instead (this uses `gpg`). It's simpler, but the password then lives on the backup server.
+After each job, UsBackup removes the snapshots the retention policy doesn't keep, frees their space (`restic prune`) and checks the repository structure (`restic check`). Run `restic check --read-data` yourself now and then to verify the data too. Restic storages need UsBackup to run as root.
 
-To restore:
+How the paths map to restic's repository strings, for restoring with restic itself (each snapshot is tagged with its source name):
 
-```
-age -d -i key.txt archive.tar.gz.age | tar --acls --xattrs -xzf -
-gpg -d archive.tar.gz.gpg | tar --acls --xattrs -xzf -
-```
+| Path | Restic repository | Credentials |
+|---|---|---|
+| `restic+local:///mnt/disk/repo` | `/mnt/disk/repo` | |
+| `restic+sftp://user@host:22/srv/repo` | `sftp://user@host:22//srv/repo` | SSH key, or `auth_secret` as the SSH password |
+| `restic+s3://KEYID@endpoint/bucket/path` | `s3:endpoint/bucket/path` | `KEYID` and `auth_secret` as `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` |
 
 ### Clean up old versions
 
@@ -207,6 +212,8 @@ You don't need UsBackup to restore anything. Go to the version you want, usually
 | `truenas` | `freenas-v1.db` and `pwenc_secret` | upload the database in TrueNAS. To keep saved passwords, put both in a `.tar` and upload that |
 | `unifi` | `unifi_backup.unifi` | restore it from the UniFi backup settings |
 | `ftp` | the downloaded files, under `ftp/` | upload them back with any FTP client |
+
+Replicas on restic storages are restored with `restic restore`, see [Encrypted offsite copies](#encrypted-offsite-copies).
 
 Restore as root, so owners and permissions come back right. On SELinux hosts, run `restorecon -R` on what you restored, since labels aren't backed up.
 

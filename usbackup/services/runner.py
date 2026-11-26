@@ -1,12 +1,10 @@
 import logging
 import datetime
 import uuid
-import io
 from usbackup.libraries.cleanup_queue import CleanupQueue
 from usbackup.models.version import BackupVersionModel
 from usbackup.models.retention_policy import RetentionPolicyModel
 from usbackup.services.context import ContextService
-from usbackup.utils.logging import NoExceptionFormatter
 from usbackup.exceptions import UsBackupRuntimeError
 
 __all__ = ['Runner']
