@@ -1,4 +1,3 @@
-import re
 from pydantic import BaseModel, ConfigDict, model_validator
 from usbackup.models.path import PathModel
 
@@ -40,9 +39,5 @@ class StorageModel(BaseModel):
 
         if not values.path.is_restic and values.encryption_password:
             raise ValueError(f'Storage "{values.name}": "encryption_password" only applies to restic storages')
-
-        # a placeholder missing from secrets.env is kept as is, and would silently become the password
-        if values.encryption_password and re.fullmatch(r'\$\{\w+\}', values.encryption_password):
-            raise ValueError(f'Storage "{values.name}": "{values.encryption_password}" is not defined in secrets.env')
 
         return values

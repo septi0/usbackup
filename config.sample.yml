@@ -103,11 +103,13 @@ storages:
 
   # A restic repository, for replicas you want encrypted: on a disk (restic+local),
   # an SFTP server (restic+sftp://user@host:port/path) or S3 compatible storage.
-  # Needs restic 0.17 or newer on the backup server.
+  # Needs restic 0.17 or newer on the backup server. For restic+local, create the
+  # repository folder once by hand, like the folder of a plain storage.
   - name: storage3
     path: restic+s3://AKIAEXAMPLEKEYID@s3.eu-central-1.amazonaws.com/my-bucket/usbackup?region=eu-central-1
-    # The S3 secret key (or the SSH password for restic+sftp). Leave it out to use
-    # the AWS credentials file. Create the bucket first, the repository is created in it.
+    # The S3 secret key (or the SSH password for restic+sftp). Leave out both the key id
+    # in the path and this to use the AWS credentials file (~/.aws/credentials of the
+    # user running UsBackup). Create the bucket first, the repository is created in it.
     # The endpoint must use HTTPS.
     auth_secret: ${S3_SECRET}
     # Encrypts the repository. Keep a copy somewhere else: without it the

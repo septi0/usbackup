@@ -47,7 +47,7 @@ There's no test suite yet, so test by hand on scratch data. Never point a test a
 | `usbackup/services/` | a job, and the runners that back up, replicate or prune one source |
 | `usbackup/handlers/backup/` | one file per handler (`files`, `zfs_datasets`, ...) |
 | `usbackup/handlers/notification/` | email and Slack |
-| `usbackup/libraries/` | the shared helpers: running commands, file operations, transfers, the cleanup queue |
+| `usbackup/libraries/` | the shared helpers: running commands, file operations, transfers, restic, the cleanup queue |
 
 A handler is found by its name: `handler: zfs_datasets` loads `handlers/backup/zfs_datasets.py`, with `ZfsDatasetsHandlerModel` for its config and `ZfsDatasetsHandler` for the work. A new handler also needs an entry in `config.sample.yml` and in the README (features, requirements, how to restore).
 

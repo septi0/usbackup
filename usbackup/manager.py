@@ -130,31 +130,45 @@ class UsBackupManager:
             except yaml.YAMLError as e:
                 raise UsBackupRuntimeError(f"Failed to parse config file: {e}")
             
+        if not isinstance(config, dict):
+            raise UsBackupRuntimeError("Config file is empty or not a YAML mapping")
+        
         if alt_job:
             config['jobs'] = [alt_job]
         
+        return self._expand_config_secrets(config, config_secrets_file)
+
+    def _expand_config_secrets(self, config: dict, config_secrets_file: str | None) -> dict:
+        secrets = {}
+        
         if config_secrets_file:
-            config = self._expand_config_secrets(config, config_secrets_file)
-            
-        return config
-
-    def _expand_config_secrets(self, config: dict, config_secrets_file: str) -> dict:
-        try:
-            secrets = dotenv_values(config_secrets_file)
-        except Exception as e:
-            raise UsBackupRuntimeError(f"Failed to load secrets file: {e}")
-
+            try:
+                secrets = dotenv_values(config_secrets_file)
+            except Exception as e:
+                raise UsBackupRuntimeError(f"Failed to load secrets file: {e}")
+        
+        undefined = []
+        
         for key, value in config.items():
-            config[key] = self._replace_config_secrets(value, secrets)
+            config[key] = self._replace_config_secrets(value, secrets, undefined)
+        
+        # a placeholder kept as is would silently become the password, a value with more text around it may be a shell variable
+        if undefined:
+            raise UsBackupRuntimeError(f'secrets.env does not define: {", ".join(dict.fromkeys(undefined))}')
         
         return config
 
-    def _replace_config_secrets(self, obj: Any, secrets: dict) -> Any:
+    def _replace_config_secrets(self, obj: Any, secrets: dict, undefined: list[str]) -> Any:
         if isinstance(obj, dict):
-            return {k: self._replace_config_secrets(v, secrets) for k, v in obj.items()}
+            return {k: self._replace_config_secrets(v, secrets, undefined) for k, v in obj.items()}
         elif isinstance(obj, list):
-            return [self._replace_config_secrets(item, secrets) for item in obj]
+            return [self._replace_config_secrets(item, secrets, undefined) for item in obj]
         elif isinstance(obj, str):
+            placeholder = re.fullmatch(r'\$\{(\w+)\}', obj)
+            
+            if placeholder and placeholder.group(1) not in secrets:
+                undefined.append(placeholder.group(1))
+            
             return re.sub(r'\$\{(\w+)\}', lambda m: secrets.get(m.group(1), m.group(0)), obj)
 
         return obj
@@ -232,8 +246,9 @@ class UsBackupManager:
         if log_file:
             directory = os.path.dirname(log_file)
             
-            if not os.path.exists(directory):
-                os.makedirs(directory)
+            # a bare file name goes in the current folder, which has no folder part to create
+            if directory:
+                os.makedirs(directory, exist_ok=True)
             
             handler = TimedRotatingFileHandler(log_file, when="midnight", backupCount=4)
         else:

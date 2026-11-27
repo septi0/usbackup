@@ -2,7 +2,24 @@
 
 User-visible changes per release. Read the "Upgrading" notes before updating a running setup.
 
-## 3.0.0 (unreleased)
+## 3.1.0
+
+Upgrading:
+
+- `configtest` now fails when a value is a `${NAME}` that `secrets.env` doesn't define, instead of using the text `${NAME}` as the value. Run `usbackup configtest` before updating a running setup.
+
+Changed:
+
+- A relative FTP `limit` path is reported by `configtest` instead of failing the backup.
+- An empty config file, or one that isn't a YAML mapping, gets a clear error instead of a traceback.
+- README: how to restore a restic replica, creating the `restic+local` repository folder, unmounted disks on SFTP servers, and S3 keys from `~/.aws/credentials`.
+
+Fixed:
+
+- A Slack API that stopped answering could hang a job forever, so the service skipped all its later runs. Slack calls now give up after 30 seconds.
+- `--log` with a bare file name (`--log usbackup.log`) failed with "No such file or directory".
+
+## 3.0.0
 
 Upgrading:
 

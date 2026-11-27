@@ -24,7 +24,7 @@ On the backup server:
 - `tar`, only for `files` archive mode on the backup server itself (`host: localhost`)
 - `sshpass`, only for hosts that use a password instead of a key
 - `zstd` or `gzip`, only if a `command` handler compresses its output
-- `restic` 0.17 or newer, only for restic storages
+- `restic` 0.17 or newer, plus `unshare` and `mount` (util-linux), only for restic storages
 
 On the hosts you back up, only SSH and whatever the handler uses: `rsync` for files, `zfs` for datasets, `vzdump` on Proxmox, and so on.
 
@@ -163,7 +163,7 @@ storages:
     encryption_password: ${CLOUD_PASSWORD}
 ```
 
-Use it as the `dest` of a replication job, like any other storage. The repository is created on the first run. For S3, create the bucket first. The endpoint must use HTTPS. Keep a copy of `encryption_password` somewhere other than the backup server: without it, the copies can't be restored.
+Use it as the `dest` of a replication job, like any other storage. The repository is created on the first run. For `restic+local`, create the repository folder once by hand (`mkdir /mnt/usb/repo`): the first run only creates a repository inside a folder that exists and isn't empty, so an unmounted disk can't fill the system disk. For S3, create the bucket first. The endpoint must use HTTPS. On an SFTP server a missing repository is always created, so put it on a disk that's always mounted, or check the mount in a `pre_run_cmd`. Keep a copy of `encryption_password` somewhere other than the backup server: without it, the copies can't be restored.
 
 After each job, UsBackup removes the snapshots the retention policy doesn't keep, frees their space (`restic prune`) and checks the repository structure (`restic check`). Run `restic check --read-data` yourself now and then to verify the data too. Restic storages need UsBackup to run as root.
 
@@ -173,7 +173,15 @@ How the paths map to restic's repository strings, for restoring with restic itse
 |---|---|---|
 | `restic+local:///mnt/disk/repo` | `/mnt/disk/repo` | |
 | `restic+sftp://user@host:22/srv/repo` | `sftp://user@host:22//srv/repo` | SSH key, or `auth_secret` as the SSH password |
-| `restic+s3://KEYID@endpoint/bucket/path` | `s3:endpoint/bucket/path` | `KEYID` and `auth_secret` as `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` |
+| `restic+s3://KEYID@endpoint/bucket/path` | `s3:endpoint/bucket/path` | `KEYID` and `auth_secret` as `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, or leave out both to use `~/.aws/credentials` |
+
+To restore the latest replica of `web1` into `/restore` (restic asks for the `encryption_password`):
+
+```
+restic -r /mnt/disk/repo restore latest:/run/usbackup/restic/web1 --tag web1 --target /restore
+```
+
+`/restore` then holds the version as it was on the backup server (`files/`, `command/`, ...), so the [Restoring](#restoring) table applies.
 
 ### Clean up old versions
 

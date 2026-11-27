@@ -24,6 +24,16 @@ class FtpHandlerModel(HandlerBaseModel):
     password: str | None = None
     verify_tls: bool = True
 
+    @field_validator('limit', mode='after')
+    @classmethod
+    def validate_limit(cls, limit):
+        relative = [path for path in limit if not os.path.isabs(path)]
+
+        if relative:
+            raise ValueError(f'Invalid limit paths {", ".join(relative)}. Paths must be absolute')
+
+        return limit
+
     @field_validator('server', mode='after')
     @classmethod
     def validate_server(cls, server):
@@ -208,10 +218,6 @@ class FtpHandler(BackupHandler):
 
         if limit:
             for src in limit:
-                # make sure all sources are absolute paths
-                if not os.path.isabs(src):
-                    raise BackupHandlerError(f'Invalid limit "{src}". Path must be absolute', 1042)
-
                 # make sure paths end with a slash
                 if not src.endswith('/'):
                     src += '/'

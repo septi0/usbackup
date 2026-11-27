@@ -74,7 +74,7 @@ class JobService:
         
         run_time = datetime.datetime.now()
         
-        self._logger.info(f'{self._type.capitalize()} job "{self._name}"  started at {run_time}')
+        self._logger.info(f'{self._type.capitalize()} job "{self._name}" started at {run_time}')
         
         # cleanups that failed earlier in this process (e.g. a remote that was briefly unreachable) are retried before new work starts
         await self._cleanup.retry_abandoned()
