@@ -14,6 +14,11 @@ class FsTransferError(Exception):
 
 
 class FsTransfer:
+    # selinux labels and system.* (e.g. TrueNAS NFSv4 ACLs) belong to the host they come from, and any xattr filter turns off rsync's own skipping of system.*
+    xattr_filters: list[str] = ['-x security.selinux', '-x system.*']
+    # what every copy of a backup keeps: owners (as numbers, never mapped to this server's users), modes, times, hard links, ACLs, xattrs and the holes of sparse files
+    preserve_options: list[str | tuple] = ['archive', 'numeric-ids', 'hard-links', 'acls', 'xattrs', 'sparse', *[('filter', rule) for rule in xattr_filters]]
+    
     @classmethod
     async def rsync(cls, src: PathModel, dst: PathModel, *, options: list = [], reuse_ssh: bool = False) -> str:
         """

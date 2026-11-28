@@ -2,6 +2,26 @@
 
 User-visible changes per release. Read the "Upgrading" notes before updating a running setup.
 
+## 3.2.0
+
+Upgrading:
+
+- Owners are now copied as numbers (`--numeric-ids`). Before, a file whose owner name also exists on the backup server with another uid was stored with the backup server's uid. Compare `getent passwd` and `getent group` on each host with the backup server: for every name with a different number, the next run stores the real number, so those files are copied once instead of hard-linked, and their replicas too. To avoid the extra space, fix the stored owners in place before updating.
+- `stats` no longer shows `versions`, `oldest` and `newest`, they were only correct at the end of the last run. Use `usbackup versions`, which reads the storage itself.
+- A replica now has the name of the version it copies, instead of the time of the replication. Existing replicas keep their names. A replication with no new backup to copy is skipped as "already replicated". On a plain storage, a replica made earlier on the day you update may show as incomplete in `usbackup versions` until the next replica, since its old name sorts after the new one. It holds the same data.
+- `configtest` rejects a source that one job backs up into a storage while another job replicates it into the same storage. They would share one folder and prune each other's versions.
+
+Added:
+
+- `usbackup versions --storage S [--source X]`: the versions on a storage, plain or restic, read from the storage itself. It also lists sources that are no longer in the config, and marks versions that are still being written or were left by a crash.
+- `usbackup restore`: restores one handler of a version, or paths inside it, into an empty local folder, the same way for plain and restic storages.
+- `usbackup mount`: shows one handler of a version read-only at an empty folder until you stop it. Restic storages need `fusermount` (from `fuse3`).
+
+Changed:
+
+- Closing the terminal (SIGHUP) stops a run cleanly, like Ctrl-C, instead of leaving its lock or mounts behind.
+- Errors like an unknown storage or an unmounted disk are logged without a traceback.
+
 ## 3.1.1
 
 Fixed:

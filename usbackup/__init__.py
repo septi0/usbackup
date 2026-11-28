@@ -68,6 +68,29 @@ def main():
     prune_parser.add_argument('--exclude', dest='exclude', action='append', help='Sources of the job to skip')
     prune_parser.add_argument('--dry-run', dest='dry_run', action='store_true', help='Only show which versions would be removed, without removing them')
     
+    versions_parser = subparsers.add_parser('versions', help='Show the versions on a storage, read from the storage itself')
+    
+    versions_parser.add_argument('--storage', dest='storage', required=True, help='Name of the storage to read')
+    versions_parser.add_argument('--source', dest='source', help='Show the versions of this source (if not provided, a summary of every source on the storage is shown)')
+    versions_parser.add_argument('--json', dest='json', action='store_true', help='Output the versions in JSON format')
+    
+    restore_parser = subparsers.add_parser('restore', help='Restore one handler of a version, or some paths inside it, into an empty local folder')
+    
+    restore_parser.add_argument('--storage', dest='storage', required=True, help='Name of the storage to restore from')
+    restore_parser.add_argument('--source', dest='source', required=True, help='Name of the source to restore')
+    restore_parser.add_argument('--handler', dest='handler', help='Handler folder to restore, e.g. files - required, a missing or wrong one lists those of the version')
+    restore_parser.add_argument('--version', dest='version', default='latest', help='latest (default), a date (YYYY-MM-DD) with a single version, or a version name shown by "usbackup versions"')
+    restore_parser.add_argument('--path', dest='paths', action='append', help='Path inside the handler folder to restore instead of all of it, e.g. /etc/nginx for files. Can be used multiple times')
+    restore_parser.add_argument('--target', dest='target', required=True, help='Local folder to restore into, empty or not existing yet')
+    
+    mount_parser = subparsers.add_parser('mount', help='Show one handler of a version read-only at an empty folder, until stopped with Ctrl-C')
+    
+    mount_parser.add_argument('--storage', dest='storage', required=True, help='Name of the storage to mount from')
+    mount_parser.add_argument('--source', dest='source', required=True, help='Name of the source to mount')
+    mount_parser.add_argument('--handler', dest='handler', help='Handler folder to mount, e.g. files - required, a missing or wrong one lists those of the version')
+    mount_parser.add_argument('--version', dest='version', default='latest', help='latest (default), a date (YYYY-MM-DD) with a single version, or a version name shown by "usbackup versions"')
+    mount_parser.add_argument('--mountpoint', dest='mountpoint', required=True, help='Existing empty local folder to mount at')
+    
     configtest_parser = subparsers.add_parser('configtest', help='Test the configuration file')
     stats_parser = subparsers.add_parser('stats', help='Show some stats')
     healthcheck_parser = subparsers.add_parser('healthcheck', help='Check that the service is running and the last backups succeeded recently, for monitoring. Exits with 1 if a problem is found')
@@ -162,6 +185,19 @@ def main():
                 sys.exit(1)
         elif args.command == 'configtest':
             print("Configuration file is valid")
+        elif args.command == 'restore':
+            if not usbackup.restore(args.storage, args.source, args.handler, args.target, version=args.version, paths=args.paths):
+                sys.exit(1)
+        elif args.command == 'mount':
+            if not usbackup.mount(args.storage, args.source, args.handler, args.mountpoint, version=args.version):
+                sys.exit(1)
+        elif args.command == 'versions':
+            versions = usbackup.versions(args.storage, args.source, format='json' if args.json else 'text')
+            
+            if not isinstance(versions, str):
+                sys.exit(1)
+            
+            print(versions)
         elif args.command == 'stats':
             format = 'json' if args.json else 'text'
             stats = usbackup.stats(format=format, size=args.size)

@@ -73,4 +73,11 @@ class UsBackupModel(BaseModel):
             if job.type == 'replication' and replicate and replicate.path.protocol != 'local_fs':
                 raise ValueError(f'Job "{job.name}" replicates from storage "{job.replicate}". Replication sources must be plain local storages')
         
+        # backups and replicas of one source in one storage would share its folder, and the jobs would prune each other's versions
+        backed_up = {(job.dest, source.name) for job in values.jobs if job.type == 'backup' for source in job.select_sources(values.sources)}
+        for job in [job for job in values.jobs if job.type == 'replication']:
+            shared = [source.name for source in job.select_sources(values.sources) if (job.dest, source.name) in backed_up]
+            if shared:
+                raise ValueError(f'Job "{job.name}" replicates into storage "{job.dest}" sources that are also backed up there: {", ".join(shared)}. Use another storage for the replicas')
+        
         return values

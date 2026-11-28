@@ -106,6 +106,14 @@ class Runner:
                 
         return protected
 
+    async def _check_handler(self, version: BackupVersionModel, handler: str | None) -> None:
+        handlers = await self._context.get_handlers(version)
+        
+        # one handler at a time, so the parts of a version (possibly in different formats) are never mixed
+        if handler not in handlers:
+            problem = f'No handler "{handler}"' if handler else '--handler is required'
+            raise UsBackupRuntimeError(f'{problem}, version "{version}" has: {", ".join(handlers)}')
+    
     async def _acquire_lock(self) -> bool:
         holder = f'{self._cleanup.claim()}/{self._id}'
         

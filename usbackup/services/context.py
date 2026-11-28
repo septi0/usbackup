@@ -1,6 +1,12 @@
+import os
+import re
+import asyncio
 import logging
 import datetime
+from usbackup.libraries.cmd_exec import CmdExec
+from usbackup.libraries.cleanup_queue import CleanupQueue
 from usbackup.libraries.fs import Fs
+from usbackup.libraries.fs_transfer import FsTransfer
 from usbackup.models.source import SourceModel
 from usbackup.models.storage import StorageModel
 from usbackup.models.host import HostModel
@@ -12,6 +18,9 @@ from usbackup.exceptions import UsBackupRuntimeError
 __all__ = ['ContextService']
 
 class ContextService:
+    # a restore takes the source lock, so the version it reads can't be pruned meanwhile
+    read_lock: bool = True
+    
     def __init__(self, source: SourceModel, storage: StorageModel, *, logger: logging.Logger):
         self._logger: logging.Logger = logger
         
@@ -53,7 +62,92 @@ class ContextService:
         # the latest symlink only moves after a successful run, so it never points to a running or failed version
         target = await Fs.readlink(self._destination.join('latest'))
         
-        return next((version for version in self._versions if version.version == target), None)
+        return await self.get_version(target) if target else None
+    
+    async def get_incomplete_versions(self) -> list[BackupVersionModel]:
+        completed = await self.get_completed_version()
+        
+        # latest only moves after a successful run, so a newer version is still being written or was left by a crash
+        return [version for version in await self.get_versions() if not completed or version.date > completed.date]
+    
+    async def get_version(self, name: str) -> BackupVersionModel | None:
+        await self._ensure_versions_cache()
+        
+        return next((version for version in self._versions if version.version == name), None)
+    
+    async def resolve_version(self, name: str) -> BackupVersionModel:
+        """
+        The complete version given by latest, a date (YYYY-MM-DD) with a single version, or a version name.
+        """
+        incomplete = await self.get_incomplete_versions()
+        complete = [version for version in await self.get_versions() if version not in incomplete]
+        
+        if name == 'latest':
+            if not complete:
+                raise UsBackupRuntimeError(f'Source "{self._name}" has no complete versions on this storage')
+            
+            return complete[-1]
+        
+        if re.fullmatch(r'\d{4}-\d{2}-\d{2}', name):
+            day = [version for version in complete if version.date.strftime('%Y-%m-%d') == name]
+            
+            # a day with several versions is never guessed, they can really differ
+            if len(day) > 1:
+                raise UsBackupRuntimeError(f'{name} has {len(day)} versions, pick one by name: {", ".join(version.version for version in day)}')
+            
+            if not day:
+                before = [version.version for version in complete if version.date.strftime('%Y-%m-%d') < name][-1:]
+                after = [version.version for version in complete if version.date.strftime('%Y-%m-%d') > name][:1]
+                raise UsBackupRuntimeError(f'No version of "{self._name}" on {name}, the nearest are: {", ".join([*before, *after]) or "none"}')
+            
+            return day[0]
+        
+        version = await self.get_version(name)
+        
+        if not version:
+            raise UsBackupRuntimeError(f'Version "{name}" of "{self._name}" not found. Use latest, a date (YYYY-MM-DD) or a name shown by "usbackup versions"')
+        
+        if version in incomplete:
+            raise UsBackupRuntimeError(f'Version "{name}" is incomplete: it is still being written or was left by a crash')
+        
+        return version
+    
+    async def get_handlers(self, version: BackupVersionModel) -> list[str]:
+        return await Fs.ls(version.path)
+    
+    async def version_contains(self, version: BackupVersionModel, path: str) -> bool:
+        return await Fs.exists(version.path.join(path))
+    
+    async def restore(self, version: BackupVersionModel, handler: str, path: str, target: str) -> None:
+        """
+        Copy the handler folder of the version, or only path inside it, into the local folder target.
+        """
+        # the ./ marks where the kept part of the path starts, so path lands in target as it is inside the handler folder
+        src = version.path.join(os.path.join(handler, '.', path))
+        await FsTransfer.rsync(src, PathModel.model_validate(target), options=[*FsTransfer.preserve_options, 'relative'])
+    
+    async def mount(self, version: BackupVersionModel, handler: str, mountpoint: str, cleanup: CleanupQueue) -> asyncio.Future:
+        """
+        Show the handler folder of the version read-only at mountpoint. Returns what to wait for while it stays mounted.
+        """
+        if self._storage_path.protocol != 'local_fs':
+            raise UsBackupRuntimeError('Mount needs a storage on this server, use restore for a remote one')
+        
+        await self._bind(version.path.join(handler).path, mountpoint, cleanup)
+        
+        # nothing to wait for, the mount stays until the command is stopped
+        return asyncio.get_running_loop().create_future()
+    
+    async def _bind(self, src: str, mountpoint: str, cleanup: CleanupQueue) -> None:
+        # queued first, so the mount is removed on exit, and after a crash by the next start
+        cleanup.push(f'unmount_{mountpoint}', 'unmount', path=mountpoint)
+        
+        try:
+            # read-only, and nothing in a backup (e.g. setuid programs) can be run from it
+            await CmdExec.exec(['mount', '--bind', '-o', 'ro,nosuid,nodev,noexec', src, mountpoint])
+        except Exception:
+            cleanup.pop(f'unmount_{mountpoint}')
+            raise
     
     async def get_latest_version(self) -> BackupVersionModel | None:
         await self._ensure_versions_cache()
@@ -64,10 +158,10 @@ class ContextService:
         # get the latest version
         return self._versions[-1]
     
-    async def generate_version(self) -> BackupVersionModel:
+    async def generate_version(self, version_date: datetime.datetime | None = None) -> BackupVersionModel:
         await self._ensure_versions_cache()
         
-        version_date = datetime.datetime.now()
+        version_date = version_date or datetime.datetime.now()
         version = version_date.strftime(self._version_format)
         version_path = self._destination.join(version)
         

@@ -1,7 +1,9 @@
 import os
 import re
 import json
+import datetime
 import shlex
+import shutil
 import subprocess
 from usbackup.libraries.cmd_exec import CmdExec, CmdExecProcessError
 from usbackup.models.path import PathModel
@@ -38,8 +40,11 @@ class Restic:
     @classmethod
     def check_version(cls) -> None:
         """
-        Fail if the installed restic is older than min_version.
+        Fail if restic is missing or older than min_version.
         """
+        if not shutil.which('restic'):
+            raise ResticError('restic is not installed')
+
         output = subprocess.run(['restic', 'version'], capture_output=True, text=True).stdout
         match = re.match(r'restic (\d+)\.(\d+)', output)
 
@@ -51,7 +56,8 @@ class Restic:
 
     async def exists(self) -> bool:
         try:
-            await self._exec(['cat', 'config'])
+            # read-only, so it never waits for or disturbs a prune
+            await self._exec(['cat', 'config', '--no-lock'])
         except CmdExecProcessError as e:
             if e.code == self._repository_missing:
                 return False
@@ -73,9 +79,10 @@ class Restic:
 
         await self._exec(['init'])
 
-    async def snapshots(self, tag: str) -> list[dict]:
+    async def snapshots(self, tag: str | None = None) -> list[dict]:
         try:
-            output = await self._exec(['snapshots', '--json', '--tag', tag])
+            # listing never takes a lock, so it neither waits for nor disturbs a prune of the repository
+            output = await self._exec(['snapshots', '--json', '--no-lock', *(['--tag', tag] if tag else [])])
         except CmdExecProcessError as e:
             # before the first replication there is no repository, so no snapshots either
             if e.code == self._repository_missing:
@@ -85,15 +92,15 @@ class Restic:
         
         return json.loads(output or '[]')
 
-    async def backup(self, src: PathModel, tag: str) -> dict:
+    async def backup(self, src: PathModel, tag: str, time: datetime.datetime) -> dict:
         """
-        Back up the local folder src as a snapshot tagged with tag and return restic's summary.
+        Back up the local folder src as a snapshot tagged with tag and dated time, and return restic's summary.
         """
-        mount_point = os.path.join(self.mount_dir, tag)
+        mount_point = self.snapshot_root(tag)
         os.makedirs(mount_point, mode=0o700, exist_ok=True)
 
-        # hard-linked versions change every file's ctime, so only content changes count
-        backup = ['backup', '--json', '--ignore-ctime', '--tag', tag, *(['--limit-upload', str(self._bwlimit)] if self._bwlimit else []), mount_point]
+        # hard-linked versions change every file's ctime, so only content changes count, and the snapshot is dated like the version it copies
+        backup = ['backup', '--json', '--ignore-ctime', '--tag', tag, '--time', time.strftime('%Y-%m-%d %H:%M:%S'), *(['--limit-upload', str(self._bwlimit)] if self._bwlimit else []), mount_point]
         # the bind mount only exists in a private mount namespace, which disappears with the process
         mount = ['unshare', '--mount', '--propagation', 'private', 'sh', '-c', 'mount --bind "$1" "$2" && shift 2 && exec "$@"', 'sh', src.path, mount_point]
 
@@ -105,6 +112,36 @@ class Restic:
             raise ResticError('restic did not report a snapshot')
 
         return summary
+
+    def snapshot_root(self, tag: str) -> str:
+        """
+        The path a version is saved under in its snapshots, the same for every snapshot of a source.
+        """
+        return os.path.join(self.mount_dir, tag)
+
+    async def ls(self, snapshot_id: str, path: str) -> list[str]:
+        """
+        The paths of path and of what it directly contains in the snapshot, empty if path isn't there.
+        """
+        output = await self._exec(['ls', '--json', '--no-lock', snapshot_id, path])
+        nodes = [json.loads(line) for line in output.splitlines() if line.startswith('{')]
+
+        return [node['path'] for node in nodes if node.get('struct_type') == 'node']
+
+    async def restore(self, snapshot_id: str, folder: str, include: str, target: str) -> None:
+        """
+        Restore folder of the snapshot into target, or only include (relative to folder) when given.
+        """
+        # include is a pattern, so the characters of a pattern in a file name have to be escaped
+        pattern = re.sub(r'([\[\]*?\\])', r'\\\1', include)
+
+        await self._exec(['restore', f'{snapshot_id}:{folder}', '--target', target, '--sparse', *(['--include', f'/{pattern}'] if include else [])])
+
+    async def mount(self, target: str) -> None:
+        """
+        Serve the repository read-only at target, until restic is stopped.
+        """
+        await self._exec(['mount', target])
 
     async def forget(self, snapshot_id: str) -> None:
         await self._exec(['forget', snapshot_id])

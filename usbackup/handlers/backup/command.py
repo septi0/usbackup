@@ -36,6 +36,15 @@ class CommandHandlerModel(HandlerBaseModel):
     @property
     def output_file(self) -> str:
         return self.file + {'zstd': '.zst', 'gzip': '.gz', 'none': ''}[self.compress]
+    
+    @classmethod
+    def validate_siblings(cls, handlers: list) -> None:
+        # the commands of a source write into the same folder, so their files must not overwrite each other
+        files = [handler.output_file for handler in handlers]
+        duplicates = sorted({file for file in files if files.count(file) > 1})
+        
+        if duplicates:
+            raise ValueError(f'Command handlers write the same file: {", ".join(duplicates)}')
 
 class CommandHandler(BackupHandler):
     handler: str = 'command'

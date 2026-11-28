@@ -20,6 +20,9 @@ from usbackup.models.job import JobModel
 from usbackup.models.source import SourceModel
 from usbackup.models.handler_base import HandlerBaseModel
 from usbackup.services.job import JobService
+from usbackup.services.storage import StorageService
+from usbackup.services.restore_runner import RestoreRunner
+from usbackup.services.mount_runner import MountRunner
 from usbackup.services.notifier import NotifierService
 from usbackup.exceptions import UsBackupRuntimeError, GracefulExit
 from typing import Any
@@ -97,6 +100,32 @@ class UsBackupManager:
             return self._run_main(self._do_run_forever) is not False
         finally:
             self._release_pid_file(pid_file)
+    
+    def versions(self, storage: str, source: str | None, format: str) -> str | bool:
+        """ Read the versions on a storage: per source without a source name, otherwise the versions of that source."""
+        # a read only query never runs cleanup jobs, which may need slow or unreachable remote hosts
+        return self._run_main(self._get_versions, storage, source, format, recover=False)
+    
+    def restore(self, storage: str, source: str, handler: str | None, target: str, *, version: str = 'latest', paths: list[str] | None = None) -> bool:
+        """ Restore one handler of a version, or paths inside it, into an empty local folder. Returns True if it was restored."""
+        # without root, owners can't be set and the files would silently belong to whoever restores them
+        if os.getuid() != 0:
+            raise UsBackupRuntimeError('Restore needs root, to keep the owners of the files')
+        
+        target = self._check_empty_folder(target, 'Target', must_exist=False)
+        paths = [self._get_handler_path(path) for path in paths or []]
+        
+        return self._run_main(self._restore, storage, source, handler, target, version, paths) is True
+    
+    def mount(self, storage: str, source: str, handler: str | None, mountpoint: str, *, version: str = 'latest') -> bool:
+        """ Show one handler of a version read-only at an empty folder, until stopped. Returns False if it failed."""
+        if os.getuid() != 0:
+            raise UsBackupRuntimeError('Mount needs root')
+        
+        mountpoint = self._check_empty_folder(mountpoint, 'Mount point', must_exist=True)
+        
+        # stopping it (Ctrl-C, a closed terminal) is the normal way out, the cleanup jobs then unmount it
+        return self._run_main(self._mount, storage, source, handler, mountpoint, version) is not False
     
     def stats(self, format: str, size: bool = False) -> None:
         """ Get the current stats of the backup service, optionally with the size of the latest versions."""
@@ -275,16 +304,7 @@ class UsBackupManager:
         return job_model
     
     def _get_job_sources(self, model: JobModel) -> list[SourceModel]:
-        source_models = self._model.sources
-        
-        # filter source models
-        if model.limit:
-            source_models = [source for source in source_models if source.name in model.limit]
-        
-        if model.exclude:
-            source_models = [source for source in source_models if source.name not in model.exclude]
-        
-        return source_models
+        return model.select_sources(self._model.sources)
     
     def _job_factory(self, model: JobModel, *, limit: list[str] | None = None, exclude: list[str] | None = None) -> JobService:
         source_models = self._get_job_sources(model)
@@ -333,6 +353,9 @@ class UsBackupManager:
         loop.add_signal_handler(signal.SIGTERM, self._sigterm_handler)
         loop.add_signal_handler(signal.SIGINT, self._sigterm_handler)
         loop.add_signal_handler(signal.SIGQUIT, self._sigterm_handler)
+        # a closed terminal or dropped ssh session stops cleanly too, instead of leaving locks or mounts behind, unless started with nohup
+        if signal.getsignal(signal.SIGHUP) is not signal.SIG_IGN:
+            loop.add_signal_handler(signal.SIGHUP, self._sigterm_handler)
         
         if not CmdExec.enable_ssh_reuse(self._get_ssh_control_dir()):
             self._logger.warning(f'SSH connection reuse disabled: "{self._get_ssh_control_dir()}" is not a private directory with a short enough path')
@@ -352,6 +375,10 @@ class UsBackupManager:
             output = loop.run_until_complete(main_task(*args, **kwargs))
         except (GracefulExit) as e:
             self._logger.info("Received termination signal")
+        except UsBackupRuntimeError as e:
+            # an expected problem, like a storage that isn't mounted, needs no traceback
+            self._logger.error(e)
+            output = False
         except (Exception) as e:
             self._logger.exception(e)
             output = False
@@ -497,6 +524,118 @@ class UsBackupManager:
         
         return False
             
+    async def _get_versions(self, storage_name: str, source: str | None, format: str) -> str:
+        storage = await self._get_storage(storage_name)
+        
+        if source:
+            versions = await storage.get_versions(source)
+            
+            if not versions and not storage.is_configured(source):
+                raise UsBackupRuntimeError(f'Source "{source}" is neither in the config nor on storage "{storage_name}"')
+            
+            return self._format_versions(versions, format)
+        
+        overview = []
+        
+        for name in await storage.get_source_names():
+            versions = await storage.get_versions(name)
+            complete = [version['version'] for version in versions if version['state'] == 'complete']
+            
+            overview.append({
+                'source': name,
+                'in_config': storage.is_configured(name),
+                'versions': len(complete),
+                'oldest': complete[0] if complete else None,
+                'newest': complete[-1] if complete else None,
+                'running': any(version['state'] == 'in progress' for version in versions),
+                'incomplete': len([version for version in versions if version['state'] == 'incomplete']),
+            })
+        
+        return self._format_versions_overview(overview, format)
+    
+    async def _restore(self, storage_name: str, source: str, handler: str | None, target: str, version: str, paths: list[str]) -> bool:
+        storage = await self._get_storage(storage_name)
+        context = storage.context(source)
+        
+        await RestoreRunner(context, None, cleanup=self._cleanup, logger=self._logger.getChild(source)).run(version, handler, paths, target)
+        
+        return True
+    
+    async def _mount(self, storage_name: str, source: str, handler: str | None, mountpoint: str, version: str) -> None:
+        storage = await self._get_storage(storage_name)
+        
+        await MountRunner(storage.context(source), None, cleanup=self._cleanup, logger=self._logger.getChild(source)).run(version, handler, mountpoint)
+    
+    def _check_empty_folder(self, path: str, label: str, *, must_exist: bool) -> str:
+        # resolved like the mount table lists it, so a mount through a symlink is found again to unmount it
+        path = os.path.realpath(path)
+        
+        if (must_exist or os.path.exists(path)) and (not os.path.isdir(path) or os.listdir(path)):
+            raise UsBackupRuntimeError(f'{label} "{path}" must be an empty folder{"" if must_exist else ", or not exist yet"}')
+        
+        # anything put there would mix with the backups, or be taken for a source
+        inside = [model.name for model in self._model.storages if model.path.is_local and os.path.commonpath([path, os.path.realpath(model.path.path)]) == os.path.realpath(model.path.path)]
+        
+        if inside:
+            raise UsBackupRuntimeError(f'{label} "{path}" is inside storage "{inside[0]}"')
+        
+        return path
+    
+    async def _get_storage(self, name: str) -> StorageService:
+        storage_model = next((storage for storage in self._model.storages if storage.name == name), None)
+        
+        if not storage_model:
+            raise UsBackupRuntimeError(f'Storage "{name}" does not exist')
+        
+        storage = StorageService(storage_model, self._model.sources, logger=self._logger.getChild(name))
+        await storage.ensure_available()
+        
+        return storage
+    
+    def _get_handler_path(self, path: str) -> str:
+        # relative to the handler folder, with or without a leading slash, and never outside it
+        path = os.path.normpath(path.lstrip('/')) if path.strip('/') else ''
+        
+        if path == '..' or path.startswith('../'):
+            raise UsBackupRuntimeError(f'Invalid path "{path}", it must stay inside the handler folder')
+        
+        return path
+    
+    def _format_versions(self, versions: list[dict], format: str) -> str:
+        complete = [version['version'] for version in versions if version['state'] == 'complete']
+        
+        # latest is what a restore picks by default: the newest complete version
+        for version in versions:
+            version['latest'] = bool(complete) and version['version'] == complete[-1]
+        
+        if format == 'json':
+            return json.dumps([{**version, 'date': str(version['date'])} for version in versions])
+        
+        rows = [['VERSION', 'DATE', '']]
+        rows += [[version['version'], str(version['date']), 'latest' if version['latest'] else '' if version['state'] == 'complete' else version['state']] for version in versions]
+        
+        return self._format_table(rows) if versions else 'No versions'
+    
+    def _format_versions_overview(self, overview: list[dict], format: str) -> str:
+        if format == 'json':
+            return json.dumps(overview)
+        
+        rows = [['SOURCE', 'VERSIONS', 'OLDEST', 'NEWEST', '']]
+        
+        for entry in overview:
+            notes = ['not in config'] if not entry['in_config'] else []
+            notes += ['run in progress'] if entry['running'] else []
+            notes += [f'{entry["incomplete"]} incomplete'] if entry['incomplete'] else []
+            
+            rows.append([entry['source'], str(entry['versions']), entry['oldest'] or '-', entry['newest'] or '-', ', '.join(notes)])
+        
+        return self._format_table(rows)
+    
+    def _format_table(self, rows: list[list[str]]) -> str:
+        widths = [max(len(row[column]) for row in rows) for column in range(len(rows[0]))]
+        
+        return '\n'.join('  '.join(cell.ljust(width) for cell, width in zip(row, widths)).rstrip() for row in rows)
+    
     async def _get_stats(self, format: str, size: bool = False) -> str:
         sources = [source.name for source in self._model.sources]
         storages = [storage.name for storage in self._model.storages]
@@ -586,16 +725,13 @@ class UsBackupManager:
         return output.split()[0]
     
     def _get_stats_entry(self, entry: dict) -> dict:
-        # entries written before version counts existed, or only by a prune, lack some fields
+        # entries written by older releases, e.g. by a prune, may lack some fields
         return {
             'date': str(entry['date']) if 'date' in entry else None,
             'elapsed': str(entry['elapsed']) if 'elapsed' in entry else None,
             'error': entry.get('error'),
             'last_success': str(entry['last_success']) if 'last_success' in entry else None,
             'dest': entry.get('dest'),
-            'versions': entry.get('versions'),
-            'oldest': entry.get('oldest'),
-            'newest': entry.get('newest'),
         }
     
     async def _run_due_jobs(self, jobs: list[JobService], minutes: list[datetime.datetime]) -> None:

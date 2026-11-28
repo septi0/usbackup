@@ -44,12 +44,14 @@ There's no test suite yet, so test by hand on scratch data. Never point a test a
 | `usbackup/__init__.py` | command line parsing |
 | `usbackup/manager.py` | config loading, the daemon loop, `stats` and `healthcheck` |
 | `usbackup/models/` | the config, as pydantic models. Validation goes here |
-| `usbackup/services/` | a job, and the runners that back up, replicate or prune one source |
+| `usbackup/services/` | a job, the runners that back up, replicate, prune, restore or mount one source, and reading what a storage holds |
 | `usbackup/handlers/backup/` | one file per handler (`files`, `zfs_datasets`, ...) |
 | `usbackup/handlers/notification/` | email and Slack |
 | `usbackup/libraries/` | the shared helpers: running commands, file operations, transfers, restic, the cleanup queue |
 
 A handler is found by its name: `handler: zfs_datasets` loads `handlers/backup/zfs_datasets.py`, with `ZfsDatasetsHandlerModel` for its config and `ZfsDatasetsHandler` for the work. A new handler also needs an entry in `config.sample.yml` and in the README (features, requirements, how to restore).
+
+Backup and notification handlers are plugins: everything specific to one handler lives in its own file, so adding a handler means adding one file (plus its docs). The core never checks a handler's name (`if handler == 'files'`). When the core needs something from a handler, it asks through a method every handler has, like `required_tools()` on the model, and the handler answers for itself.
 
 ## How a backup run works
 
@@ -57,11 +59,14 @@ For each source, a run takes a lock on `<storage>/<source>/`, creates an empty v
 
 Anything that has to be undone (a lock, a half-written version, a ZFS snapshot left on a host) goes into the cleanup queue first. It runs at exit, and after a crash the next start runs it. So a `kill -9` at the worst moment still ends up clean.
 
-Replication works the same way, with the latest version of a local storage as its input and another local or SSH storage as the destination. On a restic storage, each source becomes a snapshot tagged with its name instead of a version folder, and the lock lives on the backup server.
+Replication works the same way, with the latest version of a local storage as its input and another local or SSH storage as the destination. The replica gets the name of the version it copies.
+
+Each storage format has its own context class: `ContextService` for version folders, `ResticContextService` for restic. A format lists, creates and removes versions, and restores and mounts them, so `versions`, `restore` and `mount` never check which format they work on. A new format has to list versions and restore at least. On a restic storage, each source becomes a snapshot tagged with its name instead of a version folder, and the lock lives on the backup server.
 
 ## Conventions
 
 - Validate config in the models, so `configtest` reports problems, not a failed run at 3am.
+- Every rsync copy of backup data uses `FsTransfer.preserve_options`, so backups, replicas and restores keep the same metadata.
 - Anything that could be remote goes through the helpers, which pick local or SSH for you: `Fs` for operations on a path, `FsTransfer` for copying between paths, `CmdExec.exec(host=...)` for running a program on a host. Plain `os` calls are fine for paths that are always local, like a handler's destination.
 - If a new option needs a tool on the backup server, declare it in the model's `required_tools()`, so the startup check knows about it.
 - Log through the logger you were given. The job report is built from it.
@@ -74,8 +79,11 @@ Replication works the same way, with the latest version of a local storage as it
 - Names that come from a host (FTP listings, command output) can't be trusted. Check they stay inside the destination before joining them to a local path.
 - rsync exit code 24 (a file vanished) and GNU tar exit code 1 (a file changed while being read) are warnings, not failures. Accept them only from the command that reads the source: the writer's `cat` also exits with 1 when the disk is full. BusyBox tar uses 1 for real errors.
 - rsync copies a folder's contents only with a trailing slash on the source path.
+- Any rsync xattr filter (like skipping SELinux labels) turns off rsync's own skipping of `system.*`, and the backup server can't store those (TrueNAS keeps its NFSv4 ACLs there). So the filters skip `system.*` explicitly.
+- Without `--numeric-ids`, rsync maps owners by name, so a file of `alice` (uid 3000 on the host) would be stored with the backup server's uid for `alice`.
 - Restic matches files with the previous snapshot by path and ctime. Every version is a new folder of hard links, which changes both, so a version is bind-mounted at a fixed path per source (in a private mount namespace) and backed up with `--ignore-ctime`. Otherwise every file is read again on each run.
 - Two `restic init` at the same time damage the new repository, and `forget`, `prune` and `check` lock the whole repository. So a job creates the repository before its sources start, and forgets snapshots after they all finished, one source at a time.
+- Restic's `--include` and `--exclude` take patterns, not paths: `[`, `*` and `?` in a file name match other names. Escape them with a backslash.
 - Restic retries S3 errors (missing bucket, wrong keys) for about 15 minutes before it fails. A missing bucket is not "repository does not exist" (exit code 10), so it's never created for you.
 - A storage folder is never created, only the source folders inside it. An unmounted disk then fails the run instead of filling the system disk.
 - The daemon and a manual `run` can work on the same storage at the same time. The per-source lock keeps them apart, so every write to a source folder has to happen under it.

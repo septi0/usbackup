@@ -12,6 +12,7 @@ Every run creates a new version on disk. Unchanged files are hard-linked to the 
 - Retention policies (last, hourly, daily, weekly, monthly, yearly), per job or per source
 - Replication to another disk, a remote server over SSH, or an encrypted restic repository (disk, SFTP, S3)
 - Cron-like schedules, or jobs you run by hand
+- `versions`, `restore` and `mount` commands that work the same on plain and restic storages
 - Email and Slack reports, a `healthcheck` command for monitoring
 - One YAML config file, checked with `usbackup configtest`
 
@@ -24,7 +25,9 @@ On the backup server:
 - `tar`, only for `files` archive mode on the backup server itself (`host: localhost`)
 - `sshpass`, only for hosts that use a password instead of a key
 - `zstd` or `gzip`, only if a `command` handler compresses its output
-- `restic` 0.17 or newer, plus `unshare` and `mount` (util-linux), only for restic storages
+- `restic` 0.17 or newer and `unshare` (util-linux), only for restic storages
+- `mount` and `umount` (util-linux), for restic storages and for `usbackup mount`
+- `fusermount` (from `fuse3`), only to `usbackup mount` a restic storage
 
 On the hosts you back up, only SSH and whatever the handler uses: `rsync` for files, `zfs` for datasets, `vzdump` on Proxmox, and so on.
 
@@ -149,7 +152,7 @@ jobs:
 
 The remote needs `rsync`. Connect as root, otherwise rsync silently loses file owners there. You can limit what that key may do in the remote `authorized_keys`, for example `from="<backup server ip>",restrict ssh-ed25519 ...`.
 
-Only what changed is sent, and unchanged files are hard-linked to the previous replica.
+Only what changed is sent, and unchanged files are hard-linked to the previous replica. A replica has the same name as the version it copies, so a version is found by the same name on every storage. A version that's already there isn't copied again.
 
 ### Encrypted offsite copies
 
@@ -181,7 +184,7 @@ To restore the latest replica of `web1` into `/restore` (restic asks for the `en
 restic -r /mnt/disk/repo restore latest:/run/usbackup/restic/web1 --tag web1 --target /restore
 ```
 
-`/restore` then holds the version as it was on the backup server (`files/`, `command/`, ...), so the [Restoring](#restoring) table applies.
+`/restore` then holds the version as it was on the backup server (`files/`, `command/`, ...), so the [Restoring](#restoring) table applies. `usbackup restore` does the same without restic's options, see [With UsBackup](#with-usbackup).
 
 ### Clean up old versions
 
@@ -198,10 +201,12 @@ The newest version of a source is always kept.
 
 ```
 usbackup stats
+usbackup versions --storage local
+usbackup versions --storage local --source web1
 usbackup healthcheck --max-backup-age 26 --max-replication-age 720
 ```
 
-`stats` shows the last result and the versions of every source (`--json` for scripts, `--size` for the size of the latest versions). `healthcheck` prints `OK` and exits with 0 when the service is running and every scheduled source had a good backup in the last 26 hours. Otherwise it prints one line per problem and exits with 1, so it's easy to call from a monitoring check or a cron job.
+`stats` shows the last result of every source (`--json` for scripts, `--size` for the size of the latest versions). `versions` reads a storage itself, plain or restic: without `--source` one line per source with its number of versions, the oldest and the newest, otherwise every version of that source. It also lists sources that are on the storage but no longer in the config, and marks versions that are still being written or were left by a crash. A storage that can't be read (an unmounted disk, an unreachable server) is an error, never an empty list. `healthcheck` prints `OK` and exits with 0 when the service is running and every scheduled source had a good backup in the last 26 hours. Otherwise it prints one line per problem and exits with 1, so it's easy to call from a monitoring check or a cron job.
 
 Exit codes: `0` success, `1` a job or a source failed, `2` bad arguments or config.
 
@@ -224,6 +229,22 @@ You don't need UsBackup to restore anything. Go to the version you want, usually
 Replicas on restic storages are restored with `restic restore`, see [Encrypted offsite copies](#encrypted-offsite-copies).
 
 Restore as root, so owners and permissions come back right. On SELinux hosts, run `restorecon -R` on what you restored, since labels aren't backed up.
+
+### With UsBackup
+
+`usbackup restore` and `usbackup mount` work the same on every storage, plain or restic, so you don't need to know how a copy is stored:
+
+```
+usbackup versions --storage local --source web1
+usbackup restore --storage local --source web1 --handler files --path /etc/nginx --target /root/restore
+usbackup mount --storage cloud --source web1 --handler files --version 2026-11-27 --mountpoint /root/browse
+```
+
+- `--handler` picks one part of the version (`files`, `zfs_datasets`, ...). Without it, the command lists the handlers the version has.
+- `--version` is `latest` (the default), a date (`2026-11-27`) or a version name from `usbackup versions`. A date with several versions fails and lists them, so you pick one by name. Versions that are still being written are never used.
+- `restore` copies into a local folder that's empty or doesn't exist yet, and leaves it readable only by root, keeping owners, permissions, ACLs, xattrs, hard links and sparse files. `--path` restores only part of the handler folder and can be given more than once. Paths are kept: `--path /etc/nginx` lands in `/root/restore/etc/nginx/`. To put files back on a host, copy them from there yourself, for example with `rsync -aHAX --numeric-ids`.
+- `mount` shows the version read-only at an empty folder until you press Ctrl-C (or close the terminal), then unmounts it. It works for storages on the backup server and restic storages, not for SSH storages: use `restore` for those.
+- Both need root. A plain `restore` waits for no one: if a job is using that source, it fails and asks you to try again, so the version can't be pruned halfway.
 
 Try a restore once in a while, before you need one.
 

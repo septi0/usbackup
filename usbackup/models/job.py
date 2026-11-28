@@ -27,6 +27,15 @@ class JobModel(BaseModel):
         """
         return {cmd[0]: f'job "{self.name}": {option}' for option, cmd in (('pre_run_cmd', self.pre_run_cmd), ('post_run_cmd', self.post_run_cmd)) if cmd}
     
+    def select_sources(self, sources: list) -> list:
+        """
+        The sources this job works on: all of them, narrowed by limit and exclude.
+        """
+        if self.limit:
+            sources = [source for source in sources if source.name in self.limit]
+        
+        return [source for source in sources if source.name not in self.exclude]
+    
     @model_validator(mode='before')
     @classmethod
     def validate_before(cls, values):

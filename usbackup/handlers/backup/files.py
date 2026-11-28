@@ -73,19 +73,7 @@ class FilesHandler(BackupHandler):
     
     async def _backup_rsync(self, dest: PathModel, dest_link: PathModel | None = None) -> None:
         for src in self._src_paths:
-            options: list[str | tuple] = [
-                'archive',
-                'hard-links',
-                'acls',
-                'xattrs',
-                'relative',
-                # holes of sparse files (e.g. disk images) are kept instead of being written out as zeros
-                'sparse',
-                # selinux labels belong to the source host, and a backup server often can't set them (e.g. in a container)
-                ('filter', '-x security.selinux'),
-                # any xattr filter turns off rsync's default of skipping system.*, which holds e.g. TrueNAS NFSv4 ACLs a Linux backup server can't store
-                ('filter', '-x system.*'),
-            ]
+            options: list[str | tuple] = [*FsTransfer.preserve_options, 'relative']
 
             if self._exclude:
                 for exclude in self._exclude:

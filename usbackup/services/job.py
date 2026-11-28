@@ -168,10 +168,6 @@ class JobService:
             except Exception as e:
                 logger.exception(f'Failed to prune. {e}')
                 errors.append(f'Retention for "{source.name}" on "{self._dest.name}" failed: {e}')
-                continue
-            
-            if not dry_run:
-                self._store_stats(source.name, await self._get_versions_stats(context))
         
         if self._restic and not dry_run:
             errors += await self._maintain_restic_repository(self._restic)
@@ -213,8 +209,8 @@ class JobService:
                 self._logger.exception(e)
                 result = ResultModel(context, error=e)
             
-            # a failed run keeps the version counts of the previous run, since the versions may not even be readable
-            versions = {} if result.error else {'last_success': result.date, **await self._get_versions_stats(context)}
+            # a failed run keeps the date of the last successful one
+            last_success = {} if result.error else {'last_success': result.date}
             
             # Store only primitives so pickle never depends on third-party class definitions
             self._store_stats(context.name, {
@@ -222,7 +218,7 @@ class JobService:
                 'elapsed': result.elapsed,
                 'error': result.error_message,
                 'dest': str(result.dest),
-                **versions,
+                **last_success,
             })
                 
             result.set_message(log_stream.getvalue())
@@ -268,15 +264,6 @@ class JobService:
                 return [f'Restic {name} on "{self._dest.name}" failed: {e}']
         
         return []
-    
-    async def _get_versions_stats(self, context: ContextService) -> dict:
-        versions = await context.get_versions()
-        
-        return {
-            'versions': len(versions),
-            'oldest': versions[0].version if versions else None,
-            'newest': versions[-1].version if versions else None,
-        }
     
     def _store_stats(self, source: str, values: dict) -> None:
         merge = lambda entries, key: {**entries, key: {**entries.get(key, {}), **values}}

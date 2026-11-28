@@ -288,6 +288,15 @@ class CleanupQueue:
     async def _action_remove_lock(self, path: dict, holder: str) -> None:
         await Fs.remove_if_content(PathModel(**path), holder)
     
+    async def _action_unmount(self, path: str) -> None:
+        with open('/proc/self/mounts') as mounts:
+            # paths are octal escaped there, e.g. a space is \040
+            mounted = [re.sub(r'\\([0-7]{3})', lambda match: chr(int(match.group(1), 8)), line.split()[1]) for line in mounts]
+        
+        # already gone, e.g. restic unmounts itself when it is stopped
+        if path in mounted:
+            await CmdExec.exec(['umount', '--lazy', path])
+    
     async def _action_datastore_set(self, key: str, value: Any) -> None:
         self._datastore.set(key, value)
     

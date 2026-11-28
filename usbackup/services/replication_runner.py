@@ -36,8 +36,16 @@ class ReplicationRunner(Runner):
             
         try:
             await self._context.purge_removed_versions()
+            
+            # the same version is never copied twice, e.g. when a removable disk is synced again before the next backup
+            if await self._context.get_version(replicate_version.version):
+                self._logger.info(f'Version "{replicate_version}" is already replicated')
+                await self._release_lock()
+                return ResultModel(self._context, elapsed=datetime.datetime.now() - run_time)
+            
             latest_version = await self._context.get_latest_version()
-            version = await self._context.generate_version()
+            # a replica is named after the version it copies, so a version has the same name on every storage
+            version = await self._context.generate_version(replicate_version.date)
         except Exception:
             await self._release_lock()
             raise
@@ -84,18 +92,9 @@ class ReplicationRunner(Runner):
     
     async def _run_replication(self, source: PathModel, dest: PathModel, dest_link: PathModel | None = None) -> None:
         options: list[str | tuple] = [
-            'archive',
-            'hard-links',
-            'acls',
-            'xattrs',
-            # holes of sparse files are kept, like in the backups being replicated
-            'sparse',
-            # never copied by backups, and a remote receiver would otherwise try to remove the label of the folders it creates
-            ('filter', '-x security.selinux'),
-            ('remote-option', '--filter=-x security.selinux'),
-            # any xattr filter turns off rsync's default of skipping system.*, which a Linux receiver can't store
-            ('filter', '-x system.*'),
-            ('remote-option', '--filter=-x system.*'),
+            *FsTransfer.preserve_options,
+            # a remote receiver would otherwise try to remove the labels of the folders it creates
+            *[('remote-option', f'--filter={rule}') for rule in FsTransfer.xattr_filters],
         ]
         
         if self._bwlimit:
