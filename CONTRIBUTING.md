@@ -9,6 +9,7 @@ These apply to every change:
 - It should solve a real problem. If the value of a feature isn't clear, it doesn't go in.
 - Keep the config simple. One YAML file, and `configtest` should catch every mistake it can, with an error that says what to fix.
 - Backups must be restorable without UsBackup, with common tools like `rsync`, `tar`, `zfs receive`, `qmrestore` or `restic`. No format of our own.
+- Users get data back with `restore` and browse it with `mount`, which only read the storage, so versions stay exactly as a run left them. Don't build features that expect users to work inside a storage by hand.
 - Nothing gets installed on the hosts being backed up. They only need SSH and the tools a handler uses.
 - Safe by default. A version is either complete or gone, a failed run cleans up after itself (also after a crash), and secrets never end up on a command line or in a log.
 - Prefer the simple solution. No options or safeguards for cases that don't realistically happen.

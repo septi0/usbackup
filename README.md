@@ -212,7 +212,9 @@ Exit codes: `0` success, `1` a job or a source failed, `2` bad arguments or conf
 
 ## Restoring
 
-You don't need UsBackup to restore anything. Go to the version you want, usually `<storage>/<source>/latest/`, and use the normal tools:
+Use `usbackup restore` to get data back and `usbackup mount` to browse a version, see [With UsBackup](#with-usbackup). Both only read the storage, so the versions stay exactly as the backup left them. Don't work inside the storage folders yourself: files are hard-linked between versions, so editing a file or changing its owner or permissions in one version changes it in every version that shares it, and a moved or deleted file leaves that version incomplete without UsBackup noticing.
+
+You still don't need UsBackup to restore anything, for when it isn't available. Go to the version you want, usually `<storage>/<source>/latest/`, and copy out of it (never into it) with the normal tools:
 
 | Handler | What's stored | How to restore |
 |---|---|---|
