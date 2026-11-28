@@ -93,6 +93,9 @@ class ReplicationRunner(Runner):
             # never copied by backups, and a remote receiver would otherwise try to remove the label of the folders it creates
             ('filter', '-x security.selinux'),
             ('remote-option', '--filter=-x security.selinux'),
+            # any xattr filter turns off rsync's default of skipping system.*, which a Linux receiver can't store
+            ('filter', '-x system.*'),
+            ('remote-option', '--filter=-x system.*'),
         ]
         
         if self._bwlimit:

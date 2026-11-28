@@ -2,6 +2,12 @@
 
 User-visible changes per release. Read the "Upgrading" notes before updating a running setup.
 
+## 3.1.1
+
+Fixed:
+
+- Backups of hosts with `system.*` extended attributes (e.g. NFSv4 ACLs on TrueNAS) failed with "lsetxattr ... Operation not supported" on every file, and copied the whole host again instead of hard-linking unchanged files. Since 2.12.0, rsync copied the `system.*` namespace, which it skips by default. Replications had the same gap.
+
 ## 3.1.0
 
 Upgrading:

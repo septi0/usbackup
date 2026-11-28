@@ -83,6 +83,8 @@ class FilesHandler(BackupHandler):
                 'sparse',
                 # selinux labels belong to the source host, and a backup server often can't set them (e.g. in a container)
                 ('filter', '-x security.selinux'),
+                # any xattr filter turns off rsync's default of skipping system.*, which holds e.g. TrueNAS NFSv4 ACLs a Linux backup server can't store
+                ('filter', '-x system.*'),
             ]
 
             if self._exclude:
