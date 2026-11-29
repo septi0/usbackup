@@ -76,18 +76,18 @@ def main():
     
     restore_parser = subparsers.add_parser('restore', help='Restore one handler of a version, or some paths inside it, into an empty local folder')
     
-    restore_parser.add_argument('--storage', dest='storage', required=True, help='Name of the storage to restore from')
+    restore_parser.add_argument('--storage', dest='storage', help='Name of the storage to restore from (default: the one storage the source is backed up to)')
     restore_parser.add_argument('--source', dest='source', required=True, help='Name of the source to restore')
-    restore_parser.add_argument('--handler', dest='handler', help='Handler folder to restore, e.g. files - required, a missing or wrong one lists those of the version')
+    restore_parser.add_argument('--handler', dest='handler', help='Handler folder to restore, e.g. files (default: the only handler of the version, otherwise they are listed)')
     restore_parser.add_argument('--version', dest='version', default='latest', help='latest (default), a date (YYYY-MM-DD) with a single version, or a version name shown by "usbackup versions"')
     restore_parser.add_argument('--path', dest='paths', action='append', help='Path inside the handler folder to restore instead of all of it, e.g. /etc/nginx for files. Can be used multiple times')
     restore_parser.add_argument('--target', dest='target', required=True, help='Local folder to restore into, empty or not existing yet')
     
     mount_parser = subparsers.add_parser('mount', help='Show one handler of a version read-only at an empty folder, until stopped with Ctrl-C')
     
-    mount_parser.add_argument('--storage', dest='storage', required=True, help='Name of the storage to mount from')
+    mount_parser.add_argument('--storage', dest='storage', help='Name of the storage to mount from (default: the one storage the source is backed up to)')
     mount_parser.add_argument('--source', dest='source', required=True, help='Name of the source to mount')
-    mount_parser.add_argument('--handler', dest='handler', help='Handler folder to mount, e.g. files - required, a missing or wrong one lists those of the version')
+    mount_parser.add_argument('--handler', dest='handler', help='Handler folder to mount, e.g. files (default: the only handler of the version, otherwise they are listed)')
     mount_parser.add_argument('--version', dest='version', default='latest', help='latest (default), a date (YYYY-MM-DD) with a single version, or a version name shown by "usbackup versions"')
     mount_parser.add_argument('--mountpoint', dest='mountpoint', required=True, help='Existing empty local folder to mount at')
     

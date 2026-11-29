@@ -193,8 +193,11 @@ class ContextService(ABC):
         pass
 
     async def _check_storage_folder(self) -> None:
-        # the storage folder itself is never created, so an unmounted disk fails the run instead of filling the system disk
+        # the storage folder (or bucket) itself is never created, so an unmounted disk fails the run instead of filling the system disk
         if not await Fs.exists(self._storage_path, 'd'):
+            if not self._storage_path.has_folders:
+                raise UsBackupRuntimeError(f'Bucket of storage "{self._storage_path}" does not exist. Create it once for a new storage')
+            
             raise UsBackupRuntimeError(f'Storage folder "{self._storage_path}" does not exist (is the disk mounted?). Create it once by hand for a new storage')
 
     async def _bind(self, src: str, mountpoint: str, cleanup: CleanupQueue) -> None:

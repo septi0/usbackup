@@ -1,4 +1,7 @@
 import os
+import ssl
+import stat
+import asyncio
 from usbackup.libraries.cmd_exec import CmdExec, CmdExecProcessError
 from usbackup.models.path import PathModel
 
@@ -13,6 +16,8 @@ class FsError(Exception):
 class Fs:
     # exit code ssh returns when the connection itself fails
     _ssh_connection_error: int = 255
+    # sshpass reports a wrong password (5) and an unknown host key (6) itself, instead of ssh's 255
+    _sshpass_login_errors: tuple[int, ...] = (5, 6)
     # exit code used by create_exclusive when the file already exists
     _exists_error: int = 17
     
@@ -24,6 +29,14 @@ class Fs:
         if path.protocol == 'sftp':
             # sftp creates one level only and fails if it exists (the leading - ignores that), the mode is then set either way
             await cls._sftp(path, '\n'.join([f'-mkdir {cls._sftp_quote(path.path)}', *([f'chmod {mode} {cls._sftp_quote(path.path)}'] if mode else [])]))
+            
+            # sftp doesn't report failed commands, so the result is checked: a folder with that mode
+            expected = stat.filemode(stat.S_IFDIR | int(mode or '0', 8))
+            listing = (await cls._sftp(path, f'ls -l {cls._sftp_quote(os.path.dirname(path.path.rstrip("/")) or "/")}')).splitlines()
+            
+            if not any(line.endswith(f' {path.path.rstrip("/")}') and (not mode or line.startswith(expected)) for line in listing):
+                raise FsError(f'Could not create "{path}"' + (f' with mode {mode}' if mode else ''))
+            
             return
 
         await cls._exec(path, ["mkdir", "-p", *(["-m", mode] if mode else []), path.path])
@@ -113,12 +126,23 @@ class Fs:
         Check if a file or directory exists at the specified path.
         """
         try:
+            if path.protocol == 's3':
+                # s3 has no folders, the bucket stands in for the storage folder
+                if type != 'd':
+                    raise FsError('Only buckets can be checked on s3')
+                
+                return await asyncio.to_thread(cls._s3_bucket_exists, path)
+            
             if path.protocol == 'sftp':
-                # an sftp host has no shell, cd only succeeds on a directory
+                # an sftp host has no shell, cd only succeeds on a directory (also through a symlink)
                 if type != 'd':
                     raise FsError('Only directories can be checked over sftp')
                 
-                await cls._sftp(path, f'cd {cls._sftp_quote(path.path)}')
+                output = await cls._sftp(path, f'cd "/"\ncd {cls._sftp_quote(path.path)}\npwd')
+                directory = next((line.removeprefix('Remote working directory: ') for line in output.splitlines() if line.startswith('Remote working directory: ')), None)
+                
+                # anything but the expected answer counts as missing, so an unexpected output never looks like a folder
+                return directory is not None and (directory != '/' or path.path.rstrip('/') == '')
             elif type == 'd':
                 await cls._exec(path, ["test", "-d", path.path])
             elif type == 'f':
@@ -158,9 +182,25 @@ class Fs:
         return await CmdExec.exec(cmd, host=path.host, reuse_ssh=True)
     
     @classmethod
+    async def wait_mounted(cls, path: str, process: asyncio.Task) -> bool:
+        """
+        Wait until the mount program running as process has mounted the local path. Returns False if it stopped first.
+        """
+        while not os.path.ismount(path):
+            if process.done():
+                # a failed program raises its error here
+                await process
+                return False
+            
+            await asyncio.sleep(0.5)
+        
+        return True
+    
+    @classmethod
     async def _sftp(cls, path: PathModel, command: str) -> str:
         """
-        Run one sftp command on the host of path, for hosts that only allow file access (no shell).
+        Run sftp commands on the host of path, for hosts that only allow file access (no shell).
+        Batch mode would refuse passwords, without it a failed command isn't reported: callers check the output.
         """
         host = path.host
         cmd_prefix, ssh_opts = CmdExec.gen_ssh_opts(host, reuse=True)
@@ -168,10 +208,45 @@ class Fs:
         sftp_opts = ['-P' if opt == '-p' else opt for opt in ssh_opts]
         remote = f'{host.user}@{host.host}' if host.user else host.host
         
-        output = await CmdExec.exec([*cmd_prefix, 'sftp', '-q', '-b', '-', *sftp_opts, remote], input=command, env=CmdExec.gen_ssh_env(host))
+        output = await CmdExec.exec([*cmd_prefix, 'sftp', '-q', *sftp_opts, remote], input=command, env=CmdExec.gen_ssh_env(host))
         
-        # batch mode echoes each command before its output
+        # sftp echoes each command before its output
         return '\n'.join(line for line in output.splitlines() if not line.startswith('sftp> '))
+    
+    @classmethod
+    def _s3_bucket_exists(cls, path: PathModel) -> bool:
+        # only s3 storages need botocore, so other commands don't pay for importing it
+        import botocore.config
+        import botocore.exceptions
+        import botocore.session
+        
+        host = path.host
+        bucket = path.path.strip('/').split('/')[0]
+        # like restic's client: virtual host style on aws, path style on other s3 providers
+        # a silent endpoint gives up like ssh does (ConnectTimeout=30), not after botocore's minutes of retries
+        config = botocore.config.Config(s3={'addressing_style': 'virtual' if host.host.endswith('amazonaws.com') else 'path'}, connect_timeout=30, retries={'total_max_attempts': 2})
+        # the system's certificates like restic, unless AWS_CA_BUNDLE is set
+        verify = os.environ.get('AWS_CA_BUNDLE') or ssl.get_default_verify_paths().cafile or True
+        # without keys in the config, botocore finds them like restic does (environment, ~/.aws/credentials)
+        client = botocore.session.get_session().create_client('s3', endpoint_url=f'https://{host.host}' + (f':{host.port}' if host.port else ''), region_name=path.params.get('region'), aws_access_key_id=host.user, aws_secret_access_key=host.password, config=config, verify=verify)
+        
+        try:
+            client.head_bucket(Bucket=bucket)
+        except botocore.exceptions.ClientError as e:
+            code = e.response.get('Error', {}).get('Code')
+            
+            if code in ('404', 'NoSuchBucket'):
+                return False
+            
+            if code in ('403', 'AccessDenied'):
+                raise FsError(f'The keys can\'t access bucket "{bucket}"')
+            
+            raise FsError(f'Bucket "{bucket}" could not be checked: {e}')
+        except botocore.exceptions.BotoCoreError as e:
+            # an unreachable endpoint must never look like a missing bucket
+            raise FsError(f'Bucket "{bucket}" could not be checked: {e}')
+        
+        return True
     
     @classmethod
     def _sftp_quote(cls, value: str) -> str:
@@ -179,6 +254,6 @@ class Fs:
     
     @classmethod
     def _raise_connection_error(cls, path: PathModel, error: CmdExecProcessError) -> None:
-        # a failed command means the answer is negative, a failed connection means there is no answer (ssh and sftp both exit with 255)
-        if path.protocol in ('ssh', 'sftp') and error.code == cls._ssh_connection_error:
+        # a failed command means the answer is negative, a failed connection or login means there is no answer
+        if path.protocol in ('ssh', 'sftp') and (error.code == cls._ssh_connection_error or (path.host.password and error.code in cls._sshpass_login_errors)):
             raise error

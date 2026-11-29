@@ -2,6 +2,29 @@
 
 User-visible changes per release. Read the "Upgrading" notes before updating a running setup.
 
+## 4.1.0
+
+Upgrading:
+
+- New dependency: `botocore`, installed with the update.
+
+Added:
+
+- `mount` works on plain `ssh://` storages too, through `sshfs` on the backup server.
+- `sftp://` storages accept `auth_secret` (an SSH password), like the other remote storages.
+
+Changed:
+
+- `restore` and `mount` no longer need `--storage` and `--handler` when there's only one choice: the storage the source is backed up to, and the handler the version has. With several, the command lists them.
+- `stats` shows one table line per source: last run, result, last success and elapsed time. `--json` is unchanged.
+- Failures of hosts and tools (an unreachable host, a wrong password, a failed rsync) are logged in one line, with the traceback only at `--log-level DEBUG`.
+- A missing S3 bucket fails the run and is never created, also with `?region=` in the path. Before, restic created it on the first replica.
+- An S3 endpoint that doesn't answer fails the check after about a minute.
+
+Fixed:
+
+- A wrong `auth_secret` on an `ssh://` storage is reported as a login failure, not as a missing storage folder.
+
 ## 4.0.0
 
 Upgrading:

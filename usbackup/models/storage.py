@@ -17,7 +17,7 @@ class StorageModel(BaseModel):
         """
         Tools run on the backup server because of this storage, with the reason for each.
         """
-        tools = {'sshpass': f'storage "{self.name}": auth_secret'} if self.path.host.password and self.path.protocol == 'ssh' else {}
+        tools = {'sshpass': f'storage "{self.name}": auth_secret'} if self.path.host.password and self.path.protocol in ('ssh', 'sftp') else {}
 
         if self.path.protocol == 'sftp':
             tools['sftp'] = f'storage "{self.name}": sftp storage'
@@ -33,10 +33,6 @@ class StorageModel(BaseModel):
         if values.auth_secret:
             if values.path.is_local:
                 raise ValueError(f'Storage "{values.name}": "auth_secret" only applies to remote storages')
-
-            # sftp checks folders in batch mode, which never asks for a password
-            if values.path.protocol == 'sftp':
-                raise ValueError(f'Storage "{values.name}": sftp:// storages need an SSH key, "auth_secret" can\'t be used there')
 
             values.path.host.password = values.auth_secret
 

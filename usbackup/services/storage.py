@@ -36,11 +36,7 @@ class StorageService:
             except SnapshotRepositoryError as e:
                 raise UsBackupRuntimeError(str(e))
 
-        # without folders there is nothing to check, a missing bucket fails when a source's repository is opened
-        if not self._storage.path.has_folders:
-            return
-
-        # an unmounted disk must never look like a storage without versions
+        # an unmounted disk or a missing bucket must never look like a storage without versions
         if not await Fs.exists(self._storage.path, 'd'):
             raise UsBackupRuntimeError(f'Storage "{self._storage.name}" is not available: "{self._storage.path}" not found (is the disk mounted?)')
 

@@ -12,7 +12,7 @@ class RestoreRunner(Runner):
 
         try:
             version = await self._context.resolve_version(version_name)
-            await self._check_handler(version, handler)
+            handler = await self._resolve_handler(version, handler)
 
             for path in paths:
                 if not await self._context.version_contains(version, os.path.join(handler, path)):

@@ -9,6 +9,7 @@ import datetime
 import subprocess
 from usbackup.libraries.cmd_exec import CmdExec, CmdExecProcessError
 from usbackup.libraries.cleanup_queue import CleanupQueue
+from usbackup.libraries.fs import Fs
 from usbackup.libraries.snapshot_repository import SnapshotRepository, SnapshotRepositoryError, RepositoryLockedError, Snapshot, BackupSummary
 from usbackup.models.path import PathModel
 
@@ -122,12 +123,8 @@ class Restic(SnapshotRepository):
         mounted = asyncio.create_task(self._exec(['mount', repository_dir]))
 
         # restic takes a moment to open the repository, and stops at once on a problem like a wrong password
-        while not os.path.ismount(repository_dir):
-            if mounted.done():
-                await mounted
-                raise SnapshotRepositoryError('restic mount stopped before the repository was mounted')
-
-            await asyncio.sleep(0.5)
+        if not await Fs.wait_mounted(repository_dir, mounted):
+            raise SnapshotRepositoryError('restic mount stopped before the repository was mounted')
 
         cleanup.push(f'unmount_{repository_dir}', 'unmount', path=repository_dir)
 

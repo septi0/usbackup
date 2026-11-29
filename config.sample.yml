@@ -102,25 +102,21 @@ storages:
   - name: storage2
     path: ssh://root@backup-host:22/srv/backup
 
-  # A deduplicated storage, for replicas you want encrypted: every source gets its
-  # own restic repository in <path>/<source>/repositories/restic/. The path is a
+  # A deduplicated storage, for encrypted replicas: every source gets its own
+  # restic repository in <path>/<source>/repositories/restic/. The path is a
   # folder on this server, ssh://user@host:port/path (a server with a shell),
-  # sftp://user@host:port/path (file access only, e.g. a Hetzner Storage Box) or
-  # S3 compatible storage. Needs restic 0.17 or newer on the backup server. As
-  # for a plain storage, create the folder once by hand, the repositories are
-  # created inside it.
+  # sftp://user@host:port/path (file access only, e.g. a Hetzner Storage Box,
+  # which allows 10 connections: keep the job's concurrency below that) or s3://KEYID@endpoint/bucket/path (HTTPS only). The folder or bucket
+  # must exist, it's never created. On s3, versions only lists the sources in the
+  # config. Needs restic 0.17 or newer.
   - name: storage3
     path: s3://AKIAEXAMPLEKEYID@s3.eu-central-1.amazonaws.com/my-bucket/usbackup?region=eu-central-1
     # plain (default): a folder of files per version. deduplicated: restic snapshots.
     format: deduplicated
-    # The S3 secret key (or the SSH password for ssh://, sftp:// needs a key). Leave out both
-    # the key id in the path and this to use the AWS credentials file
-    # (~/.aws/credentials of the user running UsBackup). Create the bucket first:
-    # with region, a missing bucket is created on the first replica.
-    # The endpoint must use HTTPS.
+    # The S3 secret key, or the SSH password for ssh:// and sftp://. Without the key id and
+    # this, the AWS credentials file (~/.aws/credentials) is used.
     auth_secret: ${S3_SECRET}
-    # Encrypts the repositories. Keep a copy somewhere else: without it the
-    # replicas can't be restored.
+    # Encrypts the repositories. Keep a copy outside the backup server.
     encryption_password: ${STORAGE3_PASSWORD}
 
 jobs:

@@ -1,7 +1,10 @@
 import os
+import shlex
+import shutil
 import asyncio
 import logging
 import datetime
+from usbackup.libraries.cmd_exec import CmdExec
 from usbackup.libraries.cleanup_queue import CleanupQueue
 from usbackup.libraries.fs import Fs
 from usbackup.libraries.fs_transfer import FsTransfer
@@ -51,12 +54,33 @@ class PlainContextService(ContextService):
 
     async def mount(self, version: BackupVersionModel, handler: str, mountpoint: str, cleanup: CleanupQueue) -> asyncio.Future:
         if not self._storage_path.is_local:
-            raise UsBackupRuntimeError('Mount needs a storage on this server, use restore for a remote one')
+            return await self._mount_remote(version.path.join(handler), mountpoint, cleanup)
 
         await self._bind(version.path.join(handler).path, mountpoint, cleanup)
 
         # nothing to wait for, the mount stays until the command is stopped
         return asyncio.get_running_loop().create_future()
+
+    async def _mount_remote(self, src: PathModel, mountpoint: str, cleanup: CleanupQueue) -> asyncio.Future:
+        if not shutil.which('sshfs'):
+            raise UsBackupRuntimeError('Mounting a remote plain storage needs sshfs, install it')
+
+        host = src.host
+        cmd_prefix, ssh_opts = CmdExec.gen_ssh_opts(host)
+        remote = f'{host.user}@{host.host}' if host.user else host.host
+        # read-only, and nothing in a backup (e.g. setuid programs) can be run from it
+        options = f'ro,nosuid,nodev,noexec,ssh_command={shlex.join([*cmd_prefix, "ssh", *ssh_opts])}'
+
+        # queued first, so the mount is removed on exit, and after a crash by the next start
+        cleanup.push(f'unmount_{mountpoint}', 'unmount', path=mountpoint)
+
+        # sshfs serves the mount until it is stopped
+        mounted = asyncio.create_task(CmdExec.exec(['sshfs', '-f', '-o', options, f'{remote}:{src.path}', mountpoint], env=CmdExec.gen_ssh_env(host)))
+
+        if not await Fs.wait_mounted(mountpoint, mounted):
+            raise UsBackupRuntimeError('sshfs stopped before the version was mounted')
+
+        return mounted
 
     async def new_version(self, version_date: datetime.datetime) -> BackupVersionModel:
         await self._ensure_versions_cache()

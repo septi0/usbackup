@@ -84,8 +84,7 @@ class DeduplicatedContextService(ContextService):
         return self._repository_exists
 
     async def ensure_destination(self) -> None:
-        if self._storage_path.has_folders:
-            await self._check_storage_folder()
+        await self._check_storage_folder()
 
     async def prepare_destination(self) -> None:
         repository = await self._open()

@@ -5,7 +5,7 @@ __all__ = ['MountRunner']
 class MountRunner(Runner):
     async def run(self, version_name: str, handler: str | None, mountpoint: str) -> None:
         version = await self._context.resolve_version(version_name)
-        await self._check_handler(version, handler)
+        handler = await self._resolve_handler(version, handler)
 
         # no lock, so a mount left open never makes a backup skip its source
         mounted = await self._context.mount(version, handler, mountpoint, self._cleanup)

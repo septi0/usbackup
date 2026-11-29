@@ -12,7 +12,9 @@ import shutil
 from logging.handlers import TimedRotatingFileHandler
 from dotenv import dotenv_values
 from usbackup.libraries.cleanup_queue import CleanupQueue
-from usbackup.libraries.cmd_exec import CmdExec
+from usbackup.libraries.cmd_exec import CmdExec, CmdExecProcessError
+from usbackup.libraries.fs import FsError
+from usbackup.libraries.fs_transfer import FsTransferError
 from usbackup.libraries.datastore import Datastore
 from usbackup.libraries.snapshot_repository import SnapshotRepository, SnapshotRepositoryError
 from usbackup.libraries.snapshot_backends import backends
@@ -26,6 +28,7 @@ from usbackup.services.restore_runner import RestoreRunner
 from usbackup.services.mount_runner import MountRunner
 from usbackup.services.notifier import NotifierService
 from usbackup.exceptions import UsBackupRuntimeError, GracefulExit
+from usbackup.utils.logging import OperationalErrorFormatter
 from typing import Any
 
 __all__ = ['UsBackupManager']
@@ -106,7 +109,7 @@ class UsBackupManager:
         # a read only query never runs cleanup jobs, which may need slow or unreachable remote hosts
         return self._run_main(self._get_versions, storage, source, format, recover=False)
     
-    def restore(self, storage: str, source: str, handler: str | None, target: str, *, version: str = 'latest', paths: list[str] | None = None) -> bool:
+    def restore(self, storage: str | None, source: str, handler: str | None, target: str, *, version: str = 'latest', paths: list[str] | None = None) -> bool:
         """ Restore one handler of a version, or paths inside it, into an empty local folder. Returns True if it was restored."""
         # without root, owners can't be set and the files would silently belong to whoever restores them
         if os.getuid() != 0:
@@ -117,7 +120,7 @@ class UsBackupManager:
         
         return self._run_main(self._restore, storage, source, handler, target, version, paths) is True
     
-    def mount(self, storage: str, source: str, handler: str | None, mountpoint: str, *, version: str = 'latest') -> bool:
+    def mount(self, storage: str | None, source: str, handler: str | None, mountpoint: str, *, version: str = 'latest') -> bool:
         """ Show one handler of a version read-only at an empty folder, until stopped. Returns False if it failed."""
         if os.getuid() != 0:
             raise UsBackupRuntimeError('Mount needs root')
@@ -284,7 +287,9 @@ class UsBackupManager:
             handler = logging.StreamHandler()
 
         handler.setLevel(levels[log_level])
-        handler.setFormatter(logging.Formatter(format))
+        # an unreachable host or a wrong password is the world's fault, its traceback only shows when debugging
+        one_line = (UsBackupRuntimeError, CmdExecProcessError, SnapshotRepositoryError, FsError, FsTransferError) if levels[log_level] > logging.DEBUG else ()
+        handler.setFormatter(OperationalErrorFormatter(format, one_line=one_line))
 
         logger.addHandler(handler)
 
@@ -553,16 +558,16 @@ class UsBackupManager:
         
         return self._format_versions_overview(overview, format)
     
-    async def _restore(self, storage_name: str, source: str, handler: str | None, target: str, version: str, paths: list[str]) -> bool:
-        storage = await self._get_storage(storage_name)
+    async def _restore(self, storage_name: str | None, source: str, handler: str | None, target: str, version: str, paths: list[str]) -> bool:
+        storage = await self._get_source_storage(storage_name, source)
         context = storage.context(source)
         
         await RestoreRunner(context, None, cleanup=self._cleanup, logger=self._logger.getChild(source)).run(version, handler, paths, target)
         
         return True
     
-    async def _mount(self, storage_name: str, source: str, handler: str | None, mountpoint: str, version: str) -> None:
-        storage = await self._get_storage(storage_name)
+    async def _mount(self, storage_name: str | None, source: str, handler: str | None, mountpoint: str, version: str) -> None:
+        storage = await self._get_source_storage(storage_name, source)
         
         await MountRunner(storage.context(source), None, cleanup=self._cleanup, logger=self._logger.getChild(source)).run(version, handler, mountpoint)
     
@@ -591,6 +596,18 @@ class UsBackupManager:
         await storage.ensure_available()
         
         return storage
+    
+    async def _get_source_storage(self, name: str | None, source: str) -> StorageService:
+        # a source is usually backed up into a single storage, which then needs no --storage, several are never guessed
+        if not name:
+            backed_up = list(dict.fromkeys(job.dest for job in self._model.jobs if job.type == 'backup' and source in [model.name for model in self._get_job_sources(job)]))
+            
+            if len(backed_up) != 1:
+                raise UsBackupRuntimeError(f'--storage is required for "{source}", the storages are: {", ".join(storage.name for storage in self._model.storages)}')
+            
+            name = backed_up[0]
+        
+        return await self._get_storage(name)
     
     def _get_handler_path(self, path: str) -> str:
         # relative to the handler folder, with or without a leading slash, and never outside it
@@ -628,6 +645,17 @@ class UsBackupManager:
             notes += [f'{entry["incomplete"]} incomplete'] if entry['incomplete'] else []
             
             rows.append([entry['source'], str(entry['versions']), entry['oldest'] or '-', entry['newest'] or '-', ', '.join(notes)])
+        
+        return self._format_table(rows)
+    
+    def _format_stats_table(self, entries: dict) -> str:
+        # one line per source, so a failed one stands out among many
+        size = any('size' in entry for entry in entries.values())
+        rows = [['SOURCE', 'LAST RUN', 'RESULT', 'LAST SUCCESS', 'ELAPSED', *(['SIZE'] if size else [])]]
+        
+        for name, entry in entries.items():
+            result = entry['error'].splitlines()[0][:80] if entry['error'] else 'ok'
+            rows.append([name, (entry['date'] or '-')[:19], result, (entry['last_success'] or '-')[:19], (entry['elapsed'] or '-').split('.')[0], *([entry.get('size', '-')] if size else [])])
         
         return self._format_table(rows)
     
@@ -771,30 +799,18 @@ class UsBackupManager:
             return json.dumps(stats)
         
         if format == 'text':
-            dictionary = {
-                'service_running': 'Service running',
-                'last_manual_run': 'Last manual run',
-                'last_scheduled_run': 'Last scheduled run',
-                'backups': 'Backups',
-                'replications': 'Replications',
-            }
+            output = [
+                f"Service running: {stats['service_running']}",
+                f"Last manual run: {stats['last_manual_run']}",
+                f"Last scheduled run: {stats['last_scheduled_run']}",
+                '',
+                'Backups:',
+                self._format_stats_table(stats['backups']),
+            ]
             
-            output = []
-            output.append(f"{dictionary['service_running']}: {stats['service_running']}")
-            output.append(f"{dictionary['last_manual_run']}: {stats['last_manual_run']}")
-            output.append(f"{dictionary['last_scheduled_run']}: {stats['last_scheduled_run']}")
-            output.append(f"{dictionary['backups']}:")
-            output.append('  ' + '-' * 20)
-            for name, backup in stats['backups'].items():
-                output.append(f"  {name}:")
-                output += [f"    {key}: {value}" for key, value in backup.items()]
-            output.append(f"{dictionary['replications']}:")
-            output.append('  ' + '-' * 20)
             for storage, replications in stats['replications'].items():
-                output.append(f"  {storage}:")
-                for name, replication in replications.items():
-                    output.append(f"    {name}:")
-                    output += [f"      {key}: {value}" for key, value in replication.items()]
+                output += ['', f'Replications to "{storage}":', self._format_stats_table(replications)]
+            
             return '\n'.join(output)
         
         raise UsBackupRuntimeError(f"Unknown format {format}")
