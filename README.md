@@ -2,7 +2,7 @@
 
 UsBackup is a backup tool that runs on a backup server and pulls backups of your servers and devices to it: files, ZFS datasets, Proxmox VMs, database dumps, and the configs of OpenWrt, TrueNAS, Home Assistant and UniFi. It connects over SSH, or over the device's own protocol for UniFi controllers and FTP servers. Nothing is installed on the hosts it backs up.
 
-Every run creates a new version. Unchanged files are hard-linked to the previous version. A retention policy removes old versions, and the latest one can be replicated to another disk, a remote server or cloud storage, encrypted and deduplicated with restic.
+Every run creates a new version. Unchanged files are hard-linked to the previous version. A retention policy removes old versions, and the latest one can be replicated to another disk, a remote server or cloud storage. A deduplicated storage stores unchanged data only once and is encrypted as well.
 
 ## Features
 
@@ -10,7 +10,7 @@ Every run creates a new version. Unchanged files are hard-linked to the previous
 - ZFS datasets, Proxmox VMs, database dumps or the output of any command
 - OpenWrt, TrueNAS, Home Assistant and UniFi configs, FTP/FTPS servers
 - Retention policies (last, hourly, daily, weekly, monthly, yearly), per job or per source
-- Replication to another disk, a remote server over SSH, or an encrypted, deduplicated storage (disk, SSH, SFTP, S3)
+- Replication to another disk, a remote server over SSH, or a deduplicated, encrypted storage (disk, SSH, SFTP, S3)
 - Cron-like schedules, or jobs run by hand
 - `versions`, `restore` and `mount` commands for every storage
 - Email and Slack reports, a `healthcheck` command for monitoring
@@ -126,9 +126,9 @@ jobs:
 
 The remote needs `rsync`, and UsBackup has to connect as root there, or file owners are lost. Only changes are sent, and a version is never copied twice.
 
-### Encrypted offsite copies
+### Deduplicated copies
 
-For copies on untrusted storage (a USB disk, a VPS, cloud storage), use a deduplicated storage. It keeps every source's versions encrypted in a [restic](https://restic.net) repository, storing unchanged data once:
+A deduplicated storage stores unchanged data only once, so many versions take little space. It is also encrypted, so it fits untrusted storage too (a USB disk, a VPS, cloud storage):
 
 ```yaml
 storages:

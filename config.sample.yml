@@ -102,13 +102,14 @@ storages:
   - name: storage2
     path: ssh://root@backup-host:22/srv/backup
 
-  # A deduplicated storage, for encrypted replicas: every source gets its own
-  # restic repository in <path>/<source>/repositories/restic/. The path is a
-  # folder on this server, ssh://user@host:port/path (a server with a shell),
-  # sftp://user@host:port/path (file access only, e.g. a Hetzner Storage Box,
-  # which allows 10 connections: keep the job's concurrency below that) or s3://KEYID@endpoint/bucket/path (HTTPS only). The folder or bucket
-  # must exist, it's never created. On s3, versions only lists the sources in the
-  # config. Needs restic 0.17 or newer.
+  # A deduplicated storage: unchanged data is stored once, and encrypted. Every
+  # source gets its own restic repository in <path>/<source>/repositories/restic/.
+  # The path is a folder on this server, ssh://user@host:port/path (a server with
+  # a shell), sftp://user@host:port/path (file access only, e.g. a Hetzner Storage
+  # Box, which allows 10 connections: keep the job's concurrency below that) or
+  # s3://KEYID@endpoint/bucket/path (HTTPS only). The folder or bucket must exist,
+  # it's never created. On s3, versions only lists the sources in the config.
+  # Needs restic 0.17 or newer.
   - name: storage3
     path: s3://AKIAEXAMPLEKEYID@s3.eu-central-1.amazonaws.com/my-bucket/usbackup?region=eu-central-1
     # plain (default): a folder of files per version. deduplicated: restic snapshots.
