@@ -32,9 +32,7 @@ class FilesHandlerModel(HandlerBaseModel):
 
 class FilesHandler(BackupHandler):
     handler: str = 'files'
-    # rsync exit code for source files that vanished during the transfer
-    _rsync_vanished: int = 24
-    
+
     def __init__(self, model: FilesHandlerModel, *args, **kwargs) -> None:
         super().__init__(model, *args, **kwargs)
         
@@ -73,31 +71,14 @@ class FilesHandler(BackupHandler):
     
     async def _backup_rsync(self, dest: PathModel, dest_link: PathModel | None = None) -> None:
         for src in self._src_paths:
-            options: list[str | tuple] = [*FsTransfer.preserve_options, 'relative']
-
-            if self._exclude:
-                for exclude in self._exclude:
-                    options.append(('exclude', exclude))
-
-            if self._bwlimit:
-                options.append(('bwlimit', str(self._bwlimit)))
-
-            if dest_link:
-                options.append(('link-dest', dest_link.path))
-
             self._logger.info(f'Copying "{src}" to "{dest.path}"')
             start_time = datetime.datetime.now()
-            
-            try:
-                stats = await FsTransfer.rsync(src, dest, options=options)
-            except CmdExecProcessError as e:
-                # files deleted while being copied (e.g. rotated logs) just aren't in the version, nothing is missing
-                if e.code != self._rsync_vanished:
-                    raise
-                
-                self._logger.warning(f'Some files vanished during the backup: {str(e).splitlines()[0]}')
-                stats = str(e)
-            
+
+            stats, warning = await FsTransfer.copy_tree(src, dest, relative=True, exclude=self._exclude, link_dest=dest_link, bwlimit=self._bwlimit, live_source=True)
+
+            if warning:
+                self._logger.warning(f'Some files vanished during the backup: {warning.splitlines()[0]}')
+
             self._logger.debug(stats)
             
             end_time = datetime.datetime.now()

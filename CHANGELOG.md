@@ -2,6 +2,12 @@
 
 User-visible changes per release. Read the "Upgrading" notes before updating a running setup.
 
+## 3.3.0
+
+Changed:
+
+- `truenas` backups keep the owner, permissions and times of `freenas-v1.db` and `pwenc_secret`, like every other copy.
+
 ## 3.2.0
 
 Upgrading:

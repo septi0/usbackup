@@ -91,18 +91,8 @@ class ReplicationRunner(Runner):
         return ResultModel(self._context, error=error, elapsed=elapsed)
     
     async def _run_replication(self, source: PathModel, dest: PathModel, dest_link: PathModel | None = None) -> None:
-        options: list[str | tuple] = [
-            *FsTransfer.preserve_options,
-            # a remote receiver would otherwise try to remove the labels of the folders it creates
-            *[('remote-option', f'--filter={rule}') for rule in FsTransfer.xattr_filters],
-        ]
-        
-        if self._bwlimit:
-            options.append(('bwlimit', str(self._bwlimit)))
-        
         if dest_link:
             self._logger.info(f'Using "{dest_link}" as link-dest for replication')
-            options.append(('link-dest', dest_link.path))
 
         # add trailing slash to source path to copy the contents of the directory instead of the directory itself
         source_trailing = source.model_copy()
@@ -110,5 +100,5 @@ class ReplicationRunner(Runner):
 
         self._logger.info(f'Replicating "{source}" to "{dest}"')
         
-        stats = await FsTransfer.rsync(source_trailing, dest, options=options, reuse_ssh=True)
+        stats, _ = await FsTransfer.copy_tree(source_trailing, dest, link_dest=dest_link, bwlimit=self._bwlimit, reuse_ssh=True)
         self._logger.debug(stats)

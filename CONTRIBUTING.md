@@ -48,7 +48,7 @@ There's no test suite yet, so test by hand on scratch data. Never point a test a
 | `usbackup/services/` | a job, the runners that back up, replicate, prune, restore or mount one source, and reading what a storage holds |
 | `usbackup/handlers/backup/` | one file per handler (`files`, `zfs_datasets`, ...) |
 | `usbackup/handlers/notification/` | email and Slack |
-| `usbackup/libraries/` | the shared helpers: running commands, file operations, transfers, restic, the cleanup queue |
+| `usbackup/libraries/` | the shared helpers: running commands, file operations, transfers, rsync, restic, the cleanup queue |
 
 A handler is found by its name: `handler: zfs_datasets` loads `handlers/backup/zfs_datasets.py`, with `ZfsDatasetsHandlerModel` for its config and `ZfsDatasetsHandler` for the work. A new handler also needs an entry in `config.sample.yml` and in the README (features, requirements, how to restore).
 
@@ -67,7 +67,7 @@ Each storage format has its own context class: `ContextService` for version fold
 ## Conventions
 
 - Validate config in the models, so `configtest` reports problems, not a failed run at 3am.
-- Every rsync copy of backup data uses `FsTransfer.preserve_options`, so backups, replicas and restores keep the same metadata.
+- `FsTransfer.copy_tree` always keeps owners (as numbers), modes, times, hard links, ACLs, xattrs and sparse files, so backups, replicas and restores keep the same metadata. Callers say what they want (`relative`, `exclude`, `link_dest`, `bwlimit`, `live_source`) and never pass rsync options: those live in `libraries/rsync.py`. `copy_file` copies one file's content only.
 - Anything that could be remote goes through the helpers, which pick local or SSH for you: `Fs` for operations on a path, `FsTransfer` for copying between paths, `CmdExec.exec(host=...)` for running a program on a host. Plain `os` calls are fine for paths that are always local, like a handler's destination.
 - If a new option needs a tool on the backup server, declare it in the model's `required_tools()`, so the startup check knows about it.
 - Log through the logger you were given. The job report is built from it.
@@ -78,7 +78,7 @@ Each storage format has its own context class: `ContextService` for version fold
 - An SSH connection failure (exit code 255) must never be read as "file not found". `Fs` raises on it on purpose, otherwise an unreachable remote would look empty.
 - Don't build `sh -c 'a | b'` pipelines. `sh` has no reliable `pipefail`, so a failing `tar` hides behind a successful `cat`. Use `CmdExec.pipe`, which checks every command.
 - Names that come from a host (FTP listings, command output) can't be trusted. Check they stay inside the destination before joining them to a local path.
-- rsync exit code 24 (a file vanished) and GNU tar exit code 1 (a file changed while being read) are warnings, not failures. Accept them only from the command that reads the source: the writer's `cat` also exits with 1 when the disk is full. BusyBox tar uses 1 for real errors.
+- rsync exit code 24 (a file vanished) and GNU tar exit code 1 (a file changed while being read) are warnings, not failures. Accept them only from the command that reads the source (`live_source=True` for `copy_tree`): the writer's `cat` also exits with 1 when the disk is full. BusyBox tar uses 1 for real errors.
 - rsync copies a folder's contents only with a trailing slash on the source path.
 - Any rsync xattr filter (like skipping SELinux labels) turns off rsync's own skipping of `system.*`, and the backup server can't store those (TrueNAS keeps its NFSv4 ACLs there). So the filters skip `system.*` explicitly.
 - Without `--numeric-ids`, rsync maps owners by name, so a file of `alice` (uid 3000 on the host) would be stored with the backup server's uid for `alice`.

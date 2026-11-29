@@ -124,7 +124,7 @@ class ContextService:
         """
         # the ./ marks where the kept part of the path starts, so path lands in target as it is inside the handler folder
         src = version.path.join(os.path.join(handler, '.', path))
-        await FsTransfer.rsync(src, PathModel.model_validate(target), options=[*FsTransfer.preserve_options, 'relative'])
+        await FsTransfer.copy_tree(src, PathModel.model_validate(target), relative=True)
     
     async def mount(self, version: BackupVersionModel, handler: str, mountpoint: str, cleanup: CleanupQueue) -> asyncio.Future:
         """

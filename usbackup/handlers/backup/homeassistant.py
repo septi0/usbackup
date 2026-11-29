@@ -38,7 +38,7 @@ class HomeassistantHandler(BackupHandler):
         try:
             self._logger.info(f'Copying "{archive_path}" to "{dest.path}"')
         
-            await FsTransfer.copy(archive_path, dest.join('archive.tar'))
+            await FsTransfer.copy_file(archive_path, dest.join('archive.tar'))
         finally:
             self._logger.info(f'Deleting backup archive on "{self._host}"')
         

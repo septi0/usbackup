@@ -17,5 +17,5 @@ class TruenasHandler(BackupHandler):
         db_path = PathModel(path='/data/freenas-v1.db', host=self._host)
         secret_path = PathModel(path='/data/pwenc_secret', host=self._host)
         
-        await FsTransfer.rsync(db_path, dest)
-        await FsTransfer.rsync(secret_path, dest)
+        await FsTransfer.copy_tree(db_path, dest)
+        await FsTransfer.copy_tree(secret_path, dest)
