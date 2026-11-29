@@ -1,7 +1,7 @@
 import os
 import datetime
 from typing import Literal
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from usbackup.libraries.cmd_exec import CmdExec, CmdExecProcessError
 from usbackup.libraries.fs_transfer import FsTransfer
 from usbackup.models.path import PathModel
@@ -28,6 +28,15 @@ class FilesHandlerModel(HandlerBaseModel):
             raise ValueError(f'Invalid limit paths {", ".join(relative)}. Paths must be absolute')
         
         return limit
+
+    @model_validator(mode='after')
+    @classmethod
+    def validate_after(cls, values):
+        # the archive is a tar stream, which nothing slows down
+        if values.mode == 'archive' and values.bwlimit:
+            raise ValueError('"bwlimit" only applies to the incremental and full modes')
+        
+        return values
 
 
 class FilesHandler(BackupHandler):

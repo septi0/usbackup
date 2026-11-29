@@ -84,8 +84,9 @@ sources:
       exclude: [/data/tmp]
       # incremental (default) or full
       mode: incremental
-      # FTPS: implicit (TLS from the start, port 990) or explicit (AUTH TLS, port 21).
-      tls: false
+      # FTPS (false for plain FTP). tls_mode: implicit (TLS from the start, port 990)
+      # or explicit (AUTH TLS, port 21), only with tls: true.
+      tls: true
       tls_mode: implicit
       # Set to false for a self-signed certificate. Default: true
       verify_tls: true
@@ -101,18 +102,24 @@ storages:
   - name: storage2
     path: ssh://root@backup-host:22/srv/backup
 
-  # A restic repository, for replicas you want encrypted: on a disk (restic+local),
-  # an SFTP server (restic+sftp://user@host:port/path) or S3 compatible storage.
-  # Needs restic 0.17 or newer on the backup server. For restic+local, create the
-  # repository folder once by hand, like the folder of a plain storage.
+  # A deduplicated storage, for replicas you want encrypted: every source gets its
+  # own restic repository in <path>/<source>/repositories/restic/. The path is a
+  # folder on this server, ssh://user@host:port/path (a server with a shell),
+  # sftp://user@host:port/path (file access only, e.g. a Hetzner Storage Box) or
+  # S3 compatible storage. Needs restic 0.17 or newer on the backup server. As
+  # for a plain storage, create the folder once by hand, the repositories are
+  # created inside it.
   - name: storage3
-    path: restic+s3://AKIAEXAMPLEKEYID@s3.eu-central-1.amazonaws.com/my-bucket/usbackup?region=eu-central-1
-    # The S3 secret key (or the SSH password for restic+sftp). Leave out both the key id
-    # in the path and this to use the AWS credentials file (~/.aws/credentials of the
-    # user running UsBackup). Create the bucket first, the repository is created in it.
+    path: s3://AKIAEXAMPLEKEYID@s3.eu-central-1.amazonaws.com/my-bucket/usbackup?region=eu-central-1
+    # plain (default): a folder of files per version. deduplicated: restic snapshots.
+    format: deduplicated
+    # The S3 secret key (or the SSH password for ssh://, sftp:// needs a key). Leave out both
+    # the key id in the path and this to use the AWS credentials file
+    # (~/.aws/credentials of the user running UsBackup). Create the bucket first:
+    # with region, a missing bucket is created on the first replica.
     # The endpoint must use HTTPS.
     auth_secret: ${S3_SECRET}
-    # Encrypts the repository. Keep a copy somewhere else: without it the
+    # Encrypts the repositories. Keep a copy somewhere else: without it the
     # replicas can't be restored.
     encryption_password: ${STORAGE3_PASSWORD}
 
@@ -164,7 +171,7 @@ jobs:
     schedule: 0 5 * * *
 
     # Only changes are sent: rsync with hard links to a plain storage, a new
-    # snapshot on a restic storage.
+    # snapshot on a deduplicated storage.
 
     # Bandwidth limit in KiB/s (optional).
     bwlimit:

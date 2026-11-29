@@ -1,10 +1,11 @@
 import logging
 from usbackup.libraries.fs import Fs
-from usbackup.libraries.restic import Restic, ResticError
+from usbackup.libraries.snapshot_repository import SnapshotRepositoryError
+from usbackup.libraries.snapshot_backends import backends
 from usbackup.models.source import SourceModel
 from usbackup.models.storage import StorageModel
 from usbackup.services.context import ContextService
-from usbackup.services.restic_context import ResticContextService
+from usbackup.services.context_factory import context_factory
 from usbackup.exceptions import UsBackupRuntimeError
 
 __all__ = ['StorageService']
@@ -16,7 +17,6 @@ class StorageService:
     def __init__(self, storage: StorageModel, sources: list[SourceModel], *, logger: logging.Logger):
         self._storage: StorageModel = storage
         self._sources: dict[str, SourceModel] = {source.name: source for source in sources}
-        self._restic: Restic | None = Restic(storage.path, storage.encryption_password or '') if storage.path.is_restic else None
         self._logger: logging.Logger = logger
 
     def is_configured(self, name: str) -> bool:
@@ -26,30 +26,27 @@ class StorageService:
         # a source removed from the config is still found on the storage by its name alone
         source = self._sources.get(name) or SourceModel(name=name, host='localhost', handlers=[])
 
-        if self._restic:
-            return ResticContextService(source, self._storage, restic=self._restic, logger=self._logger)
-
-        return ContextService(source, self._storage, logger=self._logger)
+        return context_factory(source, self._storage, logger=self._logger)
 
     async def ensure_available(self) -> None:
         # the tool check of a run isn't done here, an unrelated missing tool must never block a restore
-        if self._restic:
+        for backend in backends.get(self._storage.format, []):
             try:
-                Restic.check_version()
-            except ResticError as e:
+                backend.check_requirements()
+            except SnapshotRepositoryError as e:
                 raise UsBackupRuntimeError(str(e))
 
-        # an unmounted disk or a missing repository must never look like a storage without versions
-        available = await self._restic.exists() if self._restic else await Fs.exists(self._storage.path, 'd')
+        # without folders there is nothing to check, a missing bucket fails when a source's repository is opened
+        if not self._storage.path.has_folders:
+            return
 
-        if not available:
+        # an unmounted disk must never look like a storage without versions
+        if not await Fs.exists(self._storage.path, 'd'):
             raise UsBackupRuntimeError(f'Storage "{self._storage.name}" is not available: "{self._storage.path}" not found (is the disk mounted?)')
 
     async def get_source_names(self) -> list[str]:
-        if self._restic:
-            found = [tag for snapshot in await self._restic.snapshots() for tag in snapshot.get('tags', [])]
-        else:
-            found = await Fs.ls(self._storage.path)
+        # s3 can't be listed without a tool of its own, so only configured sources are found there
+        found = await Fs.ls(self._storage.path) if self._storage.path.has_folders else []
 
         unknown = [name for name in dict.fromkeys(found) if name not in self._sources]
 

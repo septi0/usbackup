@@ -5,17 +5,15 @@ import io
 from usbackup.libraries.cmd_exec import CmdExec
 from usbackup.libraries.cleanup_queue import CleanupQueue
 from usbackup.libraries.datastore import Datastore
-from usbackup.libraries.restic import Restic, ResticLockedError
 from usbackup.models.job import JobModel
 from usbackup.models.retention_policy import RetentionPolicyModel
 from usbackup.models.result import ResultModel
 from usbackup.models.storage import StorageModel
 from usbackup.models.source import SourceModel
 from usbackup.services.context import ContextService
+from usbackup.services.context_factory import context_factory
 from usbackup.services.backup_runner import BackupRunner
 from usbackup.services.replication_runner import ReplicationRunner
-from usbackup.services.restic_context import ResticContextService
-from usbackup.services.restic_replication_runner import ResticReplicationRunner
 from usbackup.services.prune_runner import PruneRunner
 from usbackup.services.notifier import NotifierService
 from usbackup.exceptions import UsBackupRuntimeError
@@ -43,8 +41,6 @@ class JobService:
         self._bwlimit: int | None = job.bwlimit
         self._pre_run_cmd: list | None = job.pre_run_cmd
         self._post_run_cmd: list | None = job.post_run_cmd
-        # one repository holds all sources of a restic destination
-        self._restic: Restic | None = Restic(dest.path, dest.encryption_password or '', bwlimit=job.bwlimit) if dest.path.is_restic else None
 
         self._running: bool = False
     
@@ -89,14 +85,6 @@ class JobService:
                 self._logger.exception(f'Pre run command failed, skipping all sources. {e}')
                 errors.append(f'Pre run command failed, all sources were skipped: {e}')
         
-        # created once for all sources, since concurrent inits would damage the new repository
-        if not errors and self._type == 'replication' and self._restic:
-            try:
-                await self._ensure_restic_repository(self._restic)
-            except Exception as e:
-                self._logger.exception(f'Failed to open the restic repository, skipping all sources. {e}')
-                errors.append(f'Failed to open the restic repository, all sources were skipped: {e}')
-        
         if not errors:
             semaphore = asyncio.Semaphore((self._concurrency))
                 
@@ -112,10 +100,6 @@ class JobService:
                     except Exception as e: self._logger.exception(e)
                 else:
                     results.append(task.result())
-            
-            # forgetting snapshots locks the whole repository, so it waits for all sources and handles them one at a time
-            if self._type == 'replication' and self._restic and any(not result.error for result in results):
-                errors += await self._prune()
         
         # runs even after a failed pre run command, since it usually undoes what the pre run command did
         if self._post_run_cmd:
@@ -148,7 +132,7 @@ class JobService:
     
     async def _prune(self, *, dry_run: bool = False) -> list[str]:
         """
-        Apply the retention policies, maintain a restic repository and return the errors.
+        Apply the retention policies and return the errors.
         """
         errors = []
         
@@ -168,9 +152,6 @@ class JobService:
             except Exception as e:
                 logger.exception(f'Failed to prune. {e}')
                 errors.append(f'Retention for "{source.name}" on "{self._dest.name}" failed: {e}')
-        
-        if self._restic and not dry_run:
-            errors += await self._maintain_restic_repository(self._restic)
         
         return errors
     
@@ -195,15 +176,12 @@ class JobService:
                     
                     result = await runner.run()
                 elif self._type == 'replication':
-                    if isinstance(context, ResticContextService):
-                        runner = ResticReplicationRunner(context, retention_policy, cleanup=self._cleanup, logger=logger)
-                    else:
-                        runner = ReplicationRunner(context, retention_policy, bwlimit=self._bwlimit, cleanup=self._cleanup, logger=logger)
+                    runner = ReplicationRunner(context, retention_policy, bwlimit=self._bwlimit, cleanup=self._cleanup, logger=logger)
                     
                     if not self._replication_src:
                         raise UsBackupRuntimeError(f"Replication source is not set for job {self._name}")
                     
-                    replicate_context = ContextService(source, self._replication_src, logger=logger)
+                    replicate_context = context_factory(source, self._replication_src, logger=logger)
                     result = await runner.run(replicate_context)
             except Exception as e:
                 self._logger.exception(e)
@@ -229,41 +207,7 @@ class JobService:
             return result
     
     def _context_factory(self, source: SourceModel, logger: logging.Logger) -> ContextService:
-        if self._restic:
-            return ResticContextService(source, self._dest, restic=self._restic, logger=logger)
-        
-        return ContextService(source, self._dest, logger=logger)
-    
-    async def _ensure_restic_repository(self, restic: Restic) -> None:
-        if not await restic.exists():
-            self._logger.info(f'Creating restic repository "{self._dest.path}"')
-            await restic.init()
-    
-    async def _maintain_restic_repository(self, restic: Restic) -> list[str]:
-        """
-        Run restic prune and check once for all sources and return the errors.
-        """
-        try:
-            # nothing to maintain before the first replication created the repository
-            if not await restic.exists():
-                return []
-        except Exception as e:
-            self._logger.exception(f'Failed to open the restic repository. {e}')
-            return [f'Failed to open the restic repository "{self._dest.name}": {e}']
-        
-        for name, action in (('prune', restic.prune), ('check', restic.check)):
-            self._logger.info(f'Running restic {name} on "{self._dest.name}"')
-            
-            try:
-                await action()
-            except ResticLockedError as e:
-                # another job writes to the repository, the next run does it instead
-                self._logger.warning(f'Repository is locked, restic {name} skipped until the next run. {e}')
-            except Exception as e:
-                self._logger.exception(f'Restic {name} failed. {e}')
-                return [f'Restic {name} on "{self._dest.name}" failed: {e}']
-        
-        return []
+        return context_factory(source, self._dest, logger=logger)
     
     def _store_stats(self, source: str, values: dict) -> None:
         merge = lambda entries, key: {**entries, key: {**entries.get(key, {}), **values}}

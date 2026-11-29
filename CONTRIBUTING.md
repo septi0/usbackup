@@ -48,7 +48,7 @@ There's no test suite yet, so test by hand on scratch data. Never point a test a
 | `usbackup/services/` | a job, the runners that back up, replicate, prune, restore or mount one source, and reading what a storage holds |
 | `usbackup/handlers/backup/` | one file per handler (`files`, `zfs_datasets`, ...) |
 | `usbackup/handlers/notification/` | email and Slack |
-| `usbackup/libraries/` | the shared helpers: running commands, file operations, transfers, rsync, restic, the cleanup queue |
+| `usbackup/libraries/` | the shared helpers: running commands, file operations, transfers, rsync, snapshot repositories (restic), the cleanup queue |
 
 A handler is found by its name: `handler: zfs_datasets` loads `handlers/backup/zfs_datasets.py`, with `ZfsDatasetsHandlerModel` for its config and `ZfsDatasetsHandler` for the work. A new handler also needs an entry in `config.sample.yml` and in the README (features, requirements, how to restore).
 
@@ -60,9 +60,11 @@ For each source, a run takes a lock on `<storage>/<source>/`, creates an empty v
 
 Anything that has to be undone (a lock, a half-written version, a ZFS snapshot left on a host) goes into the cleanup queue first. It runs at exit, and after a crash the next start runs it. So a `kill -9` at the worst moment still ends up clean.
 
-Replication works the same way, with the latest version of a local storage as its input and another local or SSH storage as the destination. The replica gets the name of the version it copies.
+Replication works the same way, with the latest version of a plain local storage as its input and any other storage as the destination. The replica gets the name of the version it copies.
 
-Each storage format has its own context class: `ContextService` for version folders, `ResticContextService` for restic. A format lists, creates and removes versions, and restores and mounts them, so `versions`, `restore` and `mount` never check which format they work on. A new format has to list versions and restore at least. On a restic storage, each source becomes a snapshot tagged with its name instead of a version folder, and the lock lives on the backup server.
+A storage's `format` picks its context class, which extends `ContextService`: `PlainContextService` for version folders, `DeduplicatedContextService` for snapshots. A format lists, writes and removes versions, and restores and mounts them, so the runners, `versions`, `restore` and `mount` never check which format they work on. A new format is a context class, an entry in `services/context_factory.py`, and its value and rules in `StorageModel`. It has to list versions and restore at least.
+
+On a deduplicated storage, each source has its own repository in `<source>/repositories/<backend>/`, its versions are snapshots dated like the version they copy, and the lock lives on the backup server. The context only talks to a `SnapshotRepository`. Restic is one backend (`libraries/restic.py`): a new tool is a `SnapshotRepository` subclass and an entry in `libraries/snapshot_backends.py`. A backend recognises its own repository with its own tool, and only its own "not found" may lead to creating one. A source stays on the backend it started with.
 
 ## Conventions
 
@@ -75,7 +77,8 @@ Each storage format has its own context class: `ContextService` for version fold
 
 ## Things that bite
 
-- An SSH connection failure (exit code 255) must never be read as "file not found". `Fs` raises on it on purpose, otherwise an unreachable remote would look empty.
+- An SSH connection failure (exit code 255) must never be read as "file not found". `Fs` raises on it on purpose, otherwise an unreachable remote would look empty. `sftp` exits with 255 the same way.
+- An `sftp://` host has no shell: it refuses every command with exit code 1. So `Fs` talks sftp itself there, and only for what a deduplicated storage needs (does a folder exist, list it, create it).
 - Don't build `sh -c 'a | b'` pipelines. `sh` has no reliable `pipefail`, so a failing `tar` hides behind a successful `cat`. Use `CmdExec.pipe`, which checks every command.
 - Names that come from a host (FTP listings, command output) can't be trusted. Check they stay inside the destination before joining them to a local path.
 - rsync exit code 24 (a file vanished) and GNU tar exit code 1 (a file changed while being read) are warnings, not failures. Accept them only from the command that reads the source (`live_source=True` for `copy_tree`): the writer's `cat` also exits with 1 when the disk is full. BusyBox tar uses 1 for real errors.
@@ -83,9 +86,12 @@ Each storage format has its own context class: `ContextService` for version fold
 - Any rsync xattr filter (like skipping SELinux labels) turns off rsync's own skipping of `system.*`, and the backup server can't store those (TrueNAS keeps its NFSv4 ACLs there). So the filters skip `system.*` explicitly.
 - Without `--numeric-ids`, rsync maps owners by name, so a file of `alice` (uid 3000 on the host) would be stored with the backup server's uid for `alice`.
 - Restic matches files with the previous snapshot by path and ctime. Every version is a new folder of hard links, which changes both, so a version is bind-mounted at a fixed path per source (in a private mount namespace) and backed up with `--ignore-ctime`. Otherwise every file is read again on each run.
-- Two `restic init` at the same time damage the new repository, and `forget`, `prune` and `check` lock the whole repository. So a job creates the repository before its sources start, and forgets snapshots after they all finished, one source at a time.
+- Two `restic init` at the same time damage the new repository, and `forget`, `prune` and `check` lock the whole repository. Each source has its own repository, so a source creates and prunes it in its own run, under its source lock.
+- `restic backup` exits with 3 when it couldn't read some of the source, but still saves the snapshot. `Restic.backup` forgets it again, so a version is never kept half copied.
+- A restic run that is killed leaves its lock in the repository, and `forget`, `prune` and `check` then refuse to run. `restic unlock` removes only locks of processes that are gone, so it's safe to run before retrying.
+- Restic creates the folders above a remote repository with the server's default mode. So the source folder is created first, readable only by its owner.
 - Restic's `--include` and `--exclude` take patterns, not paths: `[`, `*` and `?` in a file name match other names. Escape them with a backslash.
-- Restic retries S3 errors (missing bucket, wrong keys) for about 15 minutes before it fails. A missing bucket is not "repository does not exist" (exit code 10), so it's never created for you.
+- Restic retries S3 errors (missing bucket, wrong keys) for about 15 minutes before it fails. With `s3.region` set it skips the bucket lookup, and a missing bucket then reads as "repository does not exist" (exit code 10), so `restic init` creates it.
 - A storage folder is never created, only the source folders inside it. An unmounted disk then fails the run instead of filling the system disk.
 - The daemon and a manual `run` can work on the same storage at the same time. The per-source lock keeps them apart, so every write to a source folder has to happen under it.
 

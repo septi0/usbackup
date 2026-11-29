@@ -5,7 +5,7 @@ import asyncio
 import datetime
 import aioftp
 from typing import Literal
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 from aioftp.client import ListInfo, DataConnectionThrottleStreamIO
 from aioftp.common import SSLSessionBoundContext, async_enterable
 from usbackup.models.path import PathModel
@@ -43,6 +43,15 @@ class FtpHandlerModel(HandlerBaseModel):
             raise ValueError(f'Invalid server "{server}". Expected <host> or <host>:<port>')
 
         return server
+
+    @model_validator(mode='after')
+    @classmethod
+    def validate_after(cls, values):
+        # it has a default, so only a value set in the config can be a mistake
+        if 'tls_mode' in values.model_fields_set and not values.tls:
+            raise ValueError('"tls_mode" only applies with "tls: true"')
+
+        return values
 
 
 # ftps the way vsftpd and pure-ftpd expect it, in both tls modes: the server starts tls on a data connection only after the transfer command, so the handshake goes after it

@@ -1,5 +1,5 @@
 from typing import Literal
-from pydantic import Field
+from pydantic import Field, model_validator
 from usbackup.libraries.cmd_exec import CmdExec
 from usbackup.libraries.fs_transfer import FsTransfer
 from usbackup.models.path import PathModel
@@ -13,6 +13,15 @@ class ProxmoxVmsHandlerModel(HandlerBaseModel):
     mode: Literal['snapshot', 'suspend', 'stop'] = 'snapshot'
     compress: Literal['zstd', 'gzip', 'lzo', 'none'] = 'zstd'
     zstd_threads: int = Field(0, ge=0)
+
+    @model_validator(mode='after')
+    @classmethod
+    def validate_after(cls, values):
+        # it has a default, so only a value set in the config can be a mistake
+        if 'zstd_threads' in values.model_fields_set and values.compress != 'zstd':
+            raise ValueError('"zstd_threads" only applies with "compress: zstd"')
+
+        return values
 
 class ProxmoxVmsHandler(BackupHandler):
     handler: str = 'proxmox_vms'

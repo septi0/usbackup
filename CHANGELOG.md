@@ -2,6 +2,33 @@
 
 User-visible changes per release. Read the "Upgrading" notes before updating a running setup.
 
+## 4.0.0
+
+Upgrading:
+
+- Restic storages are now `format: deduplicated` with a plain location, `configtest` rejects the old `restic+` paths:
+  - `restic+local:///mnt/usb/repo` becomes `path: /mnt/usb/offsite` and `format: deduplicated`
+  - `restic+sftp://user@host/path` becomes `ssh://user@host/path` (a server with a shell) or `sftp://user@host/path` (file access only)
+  - `restic+s3://...` becomes `s3://...`
+- Each source now has its own repository, `<storage>/<source>/repositories/restic/`, instead of one repository for all sources. Existing restic repositories aren't read: point the storage at a new folder, and the next replication makes fresh copies. The old repository stays readable with restic itself until you delete it.
+- The folder of a deduplicated storage has to exist, like the folder of a plain storage, it's never created. The step "create the repository folder by hand" is gone.
+- `configtest` rejects handler options that had no effect: `bwlimit` on a `files` handler in `mode: archive`, `tls_mode` on an `ftp` handler without `tls: true`, and `zstd_threads` on a `proxmox_vms` handler with another `compress` than `zstd`. Remove them from the config.
+
+Added:
+
+- `sftp://` storages, for servers that only allow file access, like a Hetzner Storage Box. They can only hold the deduplicated format, and need an SSH key.
+
+Changed:
+
+- A deduplicated storage over SSH or SFTP checks its storage folder first, so an unmounted disk on the server fails the run instead of getting a new repository.
+- Each source creates, prunes and checks its own repository in its own run. A source whose repository can't be created no longer skips the others, and a failed prune or check fails that source's run.
+- On S3, `versions` only lists the sources in the config. Use `--source OLDNAME` for one you removed or renamed.
+
+Fixed:
+
+- A replica on a deduplicated storage that couldn't read all of its version is removed again, instead of counting as replicated. The next run copies the version again.
+- After a crash during a replica, the next run no longer skips removing old snapshots, `restic prune` and `restic check` because of the crashed run's lock.
+
 ## 3.3.0
 
 Changed:

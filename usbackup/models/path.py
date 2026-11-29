@@ -8,7 +8,7 @@ from usbackup.models.host import HostModel
 class PathModel(BaseModel):
     path: str
     host: HostModel
-    protocol: Literal["local_fs", "ssh", "restic+local", "restic+sftp", "restic+s3"] | None = None
+    protocol: Literal["local_fs", "ssh", "sftp", "s3"] | None = None
     params: dict[str, str] = {}
 
     model_config = ConfigDict(extra='forbid')
@@ -52,22 +52,22 @@ class PathModel(BaseModel):
         if not values.is_local and values.host.local:
             raise ValueError(f'The "{values.protocol}" protocol cannot be used with local host')
         
-        # params are passed to the restic backend, any other is a typo
-        if values.is_restic:
-            unknown_params = set(values.params) - ({'region'} if values.protocol == 'restic+s3' else set())
+        # only an s3 location takes a parameter, any other is a typo
+        unknown_params = set(values.params) - ({'region'} if values.protocol == 's3' else set())
 
-            if unknown_params:
-                raise ValueError(f'Unknown path parameters for "{values.protocol}": {", ".join(sorted(unknown_params))}')
-            
+        if unknown_params:
+            raise ValueError(f'Unknown path parameters for "{values.protocol}": {", ".join(sorted(unknown_params))}')
+
         return values
 
     @property
     def is_local(self) -> bool:
-        return self.protocol in ("local_fs", "restic+local")
-    
+        return self.protocol == "local_fs"
+
     @property
-    def is_restic(self) -> bool:
-        return self.protocol is not None and self.protocol.startswith("restic+")
+    def has_folders(self) -> bool:
+        # s3 only has object names, its "folders" exist once something is written below them
+        return self.protocol != "s3"
 
     def join(self, path: str) -> 'PathModel':
         model = self.model_copy()

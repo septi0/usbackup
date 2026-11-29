@@ -1,3 +1,4 @@
+import os
 from usbackup.libraries.cmd_exec import CmdExec, CmdExecProcessError
 from usbackup.models.path import PathModel
 
@@ -20,6 +21,11 @@ class Fs:
         """
         Create a directory at the specified path. The mode applies to the last directory only, when it is created.
         """
+        if path.protocol == 'sftp':
+            # sftp creates one level only and fails if it exists (the leading - ignores that), the mode is then set either way
+            await cls._sftp(path, '\n'.join([f'-mkdir {cls._sftp_quote(path.path)}', *([f'chmod {mode} {cls._sftp_quote(path.path)}'] if mode else [])]))
+            return
+
         await cls._exec(path, ["mkdir", "-p", *(["-m", mode] if mode else []), path.path])
     
     @classmethod
@@ -28,6 +34,9 @@ class Fs:
         List the contents of a directory at the specified path.
         """
         try:
+            if path.protocol == 'sftp':
+                return [os.path.basename(entry) for entry in (await cls._sftp(path, f'ls -1 {cls._sftp_quote(path.path)}')).splitlines()]
+            
             list = await cls._exec(path, ["ls", path.path])
         except CmdExecProcessError as e:
             cls._raise_connection_error(path, e)
@@ -104,7 +113,13 @@ class Fs:
         Check if a file or directory exists at the specified path.
         """
         try:
-            if type == 'd':
+            if path.protocol == 'sftp':
+                # an sftp host has no shell, cd only succeeds on a directory
+                if type != 'd':
+                    raise FsError('Only directories can be checked over sftp')
+                
+                await cls._sftp(path, f'cd {cls._sftp_quote(path.path)}')
+            elif type == 'd':
                 await cls._exec(path, ["test", "-d", path.path])
             elif type == 'f':
                 await cls._exec(path, ["test", "-f", path.path])
@@ -143,7 +158,27 @@ class Fs:
         return await CmdExec.exec(cmd, host=path.host, reuse_ssh=True)
     
     @classmethod
+    async def _sftp(cls, path: PathModel, command: str) -> str:
+        """
+        Run one sftp command on the host of path, for hosts that only allow file access (no shell).
+        """
+        host = path.host
+        cmd_prefix, ssh_opts = CmdExec.gen_ssh_opts(host, reuse=True)
+        # sftp takes the port as -P, its other options are the ssh ones
+        sftp_opts = ['-P' if opt == '-p' else opt for opt in ssh_opts]
+        remote = f'{host.user}@{host.host}' if host.user else host.host
+        
+        output = await CmdExec.exec([*cmd_prefix, 'sftp', '-q', '-b', '-', *sftp_opts, remote], input=command, env=CmdExec.gen_ssh_env(host))
+        
+        # batch mode echoes each command before its output
+        return '\n'.join(line for line in output.splitlines() if not line.startswith('sftp> '))
+    
+    @classmethod
+    def _sftp_quote(cls, value: str) -> str:
+        return '"' + value.replace('\\', '\\\\').replace('"', '\\"') + '"'
+    
+    @classmethod
     def _raise_connection_error(cls, path: PathModel, error: CmdExecProcessError) -> None:
-        # a failed command means the answer is negative, a failed connection means there is no answer
-        if path.protocol == 'ssh' and error.code == cls._ssh_connection_error:
+        # a failed command means the answer is negative, a failed connection means there is no answer (ssh and sftp both exit with 255)
+        if path.protocol in ('ssh', 'sftp') and error.code == cls._ssh_connection_error:
             raise error

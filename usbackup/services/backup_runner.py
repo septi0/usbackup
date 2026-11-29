@@ -27,9 +27,9 @@ class BackupRunner(Runner):
         self._logger.info(f'Backup started at {run_time}')
         
         try:
-            await self._context.purge_removed_versions()
+            await self._context.prepare_destination()
             latest_version = await self._context.get_latest_version()
-            version = await self._context.generate_version()
+            version = await self._context.new_version(run_time)
         except Exception:
             await self._release_lock()
             raise
@@ -51,7 +51,7 @@ class BackupRunner(Runner):
         # the version is marked complete before pruning, so a pruning failure never hides it from replication
         if not error:
             try:
-                await self._context.update_latest_symlink()
+                await self._context.mark_complete()
             except Exception as e:
                 self._logger.exception(f'Failed to update latest symlink. {e}')
                 error = e

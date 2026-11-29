@@ -1,0 +1,179 @@
+import os
+import asyncio
+import logging
+import datetime
+from usbackup.libraries.cleanup_queue import CleanupQueue
+from usbackup.libraries.fs import Fs
+from usbackup.libraries.snapshot_repository import SnapshotRepository, SnapshotRepositoryError, RepositoryLockedError
+from usbackup.libraries.snapshot_backends import open_repository
+from usbackup.models.source import SourceModel
+from usbackup.models.storage import StorageModel
+from usbackup.models.version import BackupVersionModel
+from usbackup.models.path import PathModel
+from usbackup.services.context import ContextService
+from usbackup.exceptions import UsBackupRuntimeError
+
+__all__ = ['DeduplicatedContextService']
+
+class DeduplicatedContextService(ContextService):
+    """
+    A source on a deduplicated storage: its versions are the snapshots in its own repository, in SOURCE/repositories/BACKEND/.
+    """
+    # the backend locks the repository itself while reading, so a prune can't remove a snapshot being restored
+    read_lock: bool = False
+    atomic_versions: bool = True
+    _busy_message: str = 'Repository is busy (a job is pruning it), try again in a few minutes'
+
+    def __init__(self, source: SourceModel, storage: StorageModel, *, logger: logging.Logger):
+        super().__init__(source, storage, logger=logger)
+
+        self._format: str = storage.format
+        self._password: str = storage.encryption_password or ''
+        self._repository: SnapshotRepository | None = None
+        self._repository_exists: bool = False
+        self._snapshot_ids: dict[str, str] = {}
+
+        # the repository can't hold our lock file, so the lock is kept on this server
+        self._lock_path: PathModel = PathModel.model_validate(os.path.join(SnapshotRepository.lock_dir, storage.name, source.name, 'backup.lock'))
+
+    @property
+    def lock_path(self) -> PathModel:
+        return self._lock_path
+
+    async def acquire_lock(self, holder: str) -> bool:
+        os.makedirs(os.path.dirname(self._lock_path.path), mode=0o700, exist_ok=True)
+
+        return await super().acquire_lock(holder)
+
+    async def get_handlers(self, version: BackupVersionModel) -> list[str]:
+        repository = await self._open()
+
+        return [os.path.basename(path) for path in await repository.ls(self._snapshot_ids[version.version], '') if path]
+
+    async def version_contains(self, version: BackupVersionModel, path: str) -> bool:
+        repository = await self._open()
+
+        return bool(await repository.ls(self._snapshot_ids[version.version], path))
+
+    async def restore(self, version: BackupVersionModel, handler: str, path: str, target: str) -> None:
+        repository = await self._open()
+
+        try:
+            await repository.restore(self._snapshot_ids[version.version], handler, path, target)
+        except RepositoryLockedError:
+            raise UsBackupRuntimeError(self._busy_message)
+
+    async def mount(self, version: BackupVersionModel, handler: str, mountpoint: str, cleanup: CleanupQueue) -> asyncio.Future:
+        repository = await self._open()
+
+        try:
+            folder, mounted = await repository.mount(self._snapshot_ids[version.version], handler, mountpoint, cleanup)
+        except RepositoryLockedError:
+            raise UsBackupRuntimeError(self._busy_message)
+        except SnapshotRepositoryError as e:
+            raise UsBackupRuntimeError(str(e)) from e
+
+        # only the handler folder of the version is shown, the same way as on a plain storage
+        await self._bind(folder, mountpoint, cleanup)
+
+        return mounted
+
+    async def destination_exists(self) -> bool:
+        await self._open()
+
+        return self._repository_exists
+
+    async def ensure_destination(self) -> None:
+        if self._storage_path.has_folders:
+            await self._check_storage_folder()
+
+    async def prepare_destination(self) -> None:
+        repository = await self._open()
+
+        if self._repository_exists:
+            return
+
+        # the backend creates the folders below with the server's default mode, so the source folder keeps everyone else out
+        if self._storage_path.has_folders:
+            await Fs.mkdir(self._destination, '700')
+
+        self._logger.info(f'Creating {repository.name} repository "{repository.location}"')
+        await repository.init()
+
+        self._repository_exists = True
+
+    async def new_version(self, version_date: datetime.datetime) -> BackupVersionModel:
+        # a snapshot only exists once it is saved, there is nothing to create before
+        return BackupVersionModel(version_date.strftime(self._version_format), self._destination, version_date)
+
+    async def write_version(self, version: BackupVersionModel, src: PathModel, previous: BackupVersionModel | None, *, bwlimit: int | None = None) -> None:
+        repository = await self._open()
+        await self._ensure_versions_cache()
+
+        self._logger.info(f'Replicating "{src}" to {repository.name} repository "{repository.location}"')
+
+        # the backend finds unchanged data itself, previous isn't needed
+        summary = await repository.backup(src, version.date, bwlimit=bwlimit)
+
+        counts = [f'{summary.files_new} new' if summary.files_new is not None else None, f'{summary.files_changed} changed files' if summary.files_changed is not None else None, f'{summary.bytes_added / 1048576:.1f} MiB added' if summary.bytes_added is not None else None]
+        details = ', '.join(count for count in counts if count)
+        self._logger.info(f'Snapshot {summary.snapshot_id[:8]} saved' + (f': {details}' if details else ''))
+
+        self._snapshot_ids[version.version] = summary.snapshot_id
+        self._versions.append(version)
+
+    async def remove_version(self, version: BackupVersionModel) -> None:
+        repository = await self._open()
+        await self._ensure_versions_cache()
+
+        try:
+            await repository.forget(self._snapshot_ids[version.version])
+        except RepositoryLockedError as e:
+            # another job holds the repository, the snapshot is removed by the next run instead
+            self._logger.warning(f'Repository is locked, snapshot "{version}" is kept until the next run. {e}')
+            return
+
+        self._versions.remove(version)
+        self._logger.info(f'Removed snapshot "{version}"')
+
+    async def maintain(self) -> None:
+        repository = await self._open()
+
+        # nothing to maintain before the first replication created the repository
+        if not self._repository_exists:
+            return
+
+        for name, action in (('prune', repository.prune), ('check', repository.check)):
+            self._logger.info(f'Running {repository.name} {name}')
+
+            try:
+                await action()
+            except RepositoryLockedError as e:
+                # a restore or mount reads the repository, the next run does it instead
+                self._logger.warning(f'Repository is locked, {repository.name} {name} skipped until the next run. {e}')
+
+    async def _open(self) -> SnapshotRepository:
+        if not self._repository:
+            self._repository, self._repository_exists = await open_repository(self._format, self._destination, self._password, self._name)
+
+        return self._repository
+
+    async def _ensure_versions_cache(self) -> None:
+        if self._cache_generated:
+            return
+
+        repository = await self._open()
+        versions = []
+        # before the first replication there is no repository, so no snapshots either
+        snapshots = await repository.snapshots() if self._repository_exists else []
+
+        for snapshot in snapshots:
+            version = snapshot.date.strftime(self._version_format)
+
+            self._snapshot_ids[version] = snapshot.id
+            versions.append(BackupVersionModel(version, self._destination, snapshot.date))
+
+        versions.sort(key=lambda x: x.date)
+
+        self._cache_generated = True
+        self._versions = versions

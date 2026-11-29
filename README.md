@@ -10,9 +10,9 @@ Every run creates a new version on disk. Unchanged files are hard-linked to the 
 - ZFS datasets, Proxmox VMs, database dumps or the output of any command
 - OpenWrt, TrueNAS, Home Assistant and UniFi configs, FTP/FTPS servers
 - Retention policies (last, hourly, daily, weekly, monthly, yearly), per job or per source
-- Replication to another disk, a remote server over SSH, or an encrypted restic repository (disk, SFTP, S3)
+- Replication to another disk, a remote server over SSH, or an encrypted, deduplicated storage kept with restic (disk, SSH, SFTP, S3)
 - Cron-like schedules, or jobs you run by hand
-- `versions`, `restore` and `mount` commands that work the same on plain and restic storages
+- `versions`, `restore` and `mount` commands that work the same on plain and deduplicated storages
 - Email and Slack reports, a `healthcheck` command for monitoring
 - One YAML config file, checked with `usbackup configtest`
 
@@ -25,9 +25,10 @@ On the backup server:
 - `tar`, only for `files` archive mode on the backup server itself (`host: localhost`)
 - `sshpass`, only for hosts that use a password instead of a key
 - `zstd` or `gzip`, only if a `command` handler compresses its output
-- `restic` 0.17 or newer and `unshare` (util-linux), only for restic storages
-- `mount` and `umount` (util-linux), for restic storages and for `usbackup mount`
-- `fusermount` (from `fuse3`), only to `usbackup mount` a restic storage
+- `restic` 0.17 or newer and `unshare` (util-linux), only for deduplicated storages
+- `sftp`, only for `sftp://` storages
+- `mount` and `umount` (util-linux), for deduplicated storages and for `usbackup mount`
+- `fusermount` (from `fuse3`), only to `usbackup mount` a deduplicated storage
 
 On the hosts you back up, only SSH and whatever the handler uses: `rsync` for files, `zfs` for datasets, `vzdump` on Proxmox, and so on.
 
@@ -107,7 +108,7 @@ venv/bin/python run.py --help
 The config has four parts:
 
 - `sources`: the hosts to back up, and what to back up on each (the handlers)
-- `storages`: where backups go, a local path, or for replicas a remote server or a restic repository
+- `storages`: where backups go, a local path, or for replicas a remote server or a deduplicated storage
 - `jobs`: which sources go to which storage, when, and how many versions to keep
 - `notifiers`: where reports are sent after a job
 
@@ -156,32 +157,39 @@ Only what changed is sent, and unchanged files are hard-linked to the previous r
 
 ### Encrypted offsite copies
 
-If you don't trust where the copies go (a USB disk, a VPS, cloud storage), replicate to a [restic](https://restic.net) repository instead. Restic encrypts everything and stores unchanged data only once, however many versions you keep:
+If you don't trust where the copies go (a USB disk, a VPS, cloud storage), replicate to a deduplicated storage instead. It keeps the versions of each source as snapshots in a [restic](https://restic.net) repository, which encrypts everything and stores unchanged data only once, however many versions you keep:
 
 ```yaml
 storages:
   - name: cloud
-    path: restic+s3://AKIAEXAMPLEKEYID@s3.eu-central-1.amazonaws.com/my-bucket/usbackup?region=eu-central-1
+    path: s3://AKIAEXAMPLEKEYID@s3.eu-central-1.amazonaws.com/my-bucket/usbackup?region=eu-central-1
+    format: deduplicated
     auth_secret: ${S3_SECRET}
     encryption_password: ${CLOUD_PASSWORD}
 ```
 
-Use it as the `dest` of a replication job, like any other storage. The repository is created on the first run. For `restic+local`, create the repository folder once by hand (`mkdir /mnt/usb/repo`): the first run only creates a repository inside a folder that exists and isn't empty, so an unmounted disk can't fill the system disk. For S3, create the bucket first. The endpoint must use HTTPS. On an SFTP server a missing repository is always created, so put it on a disk that's always mounted, or check the mount in a `pre_run_cmd`. Keep a copy of `encryption_password` somewhere other than the backup server: without it, the copies can't be restored.
+Use it as the `dest` of a replication job, like any other storage. The `path` is a folder on the backup server, `ssh://user@host/path` for a server with a shell, `sftp://user@host/path` for one that only allows file transfers (like a Hetzner Storage Box), or `s3://...` for S3 compatible storage. Each source gets its own repository, `<storage>/<source>/repositories/restic/`, created on its first replica. As with a plain storage, the storage folder itself is never created, so create it once (`mkdir /mnt/usb/offsite`) and an unmounted disk fails the run instead of filling the system disk. On S3, create the bucket first: with `region` in the path, a missing bucket is created by restic on the first replica, so check its name. Without `region`, the run fails after restic's retries. The endpoint must use HTTPS. Keep a copy of `encryption_password` somewhere other than the backup server: without it, the copies can't be restored.
 
-After each job, UsBackup removes the snapshots the retention policy doesn't keep, frees their space (`restic prune`) and checks the repository structure (`restic check`). Run `restic check --read-data` yourself now and then to verify the data too. Restic storages need UsBackup to run as root.
+After each replica, UsBackup removes the snapshots the retention policy doesn't keep, frees their space (`restic prune`) and checks the repository structure (`restic check`). Run `restic check --read-data` yourself now and then to verify the data too. Deduplicated storages need UsBackup to run as root.
 
-How the paths map to restic's repository strings, for restoring with restic itself (each snapshot is tagged with its source name):
+Good to know:
 
-| Path | Restic repository | Credentials |
+- An S3 bucket can't be listed without an S3 tool, so `usbackup versions` there only shows the sources in the config. A source you removed or renamed keeps its repository, reach it with `--source OLDNAME`.
+- An `sftp://` storage needs an SSH key, `auth_secret` doesn't work there.
+- A Hetzner Storage Box has no shell, so it can only hold deduplicated storages, and it allows 10 connections at once: keep the job's `concurrency` below that.
+
+The repository of a source, for restoring with restic itself:
+
+| Path | Repository of source `web1` | Credentials |
 |---|---|---|
-| `restic+local:///mnt/disk/repo` | `/mnt/disk/repo` | |
-| `restic+sftp://user@host:22/srv/repo` | `sftp://user@host:22//srv/repo` | SSH key, or `auth_secret` as the SSH password |
-| `restic+s3://KEYID@endpoint/bucket/path` | `s3:endpoint/bucket/path` | `KEYID` and `auth_secret` as `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, or leave out both to use `~/.aws/credentials` |
+| `/mnt/usb/offsite` | `/mnt/usb/offsite/web1/repositories/restic` | |
+| `ssh://user@host:22/srv/offsite` or `sftp://...` | `sftp://user@host:22//srv/offsite/web1/repositories/restic` | SSH key. `ssh://` also takes `auth_secret` as the SSH password |
+| `s3://KEYID@endpoint/bucket/path` | `s3:endpoint/bucket/path/web1/repositories/restic` | `KEYID` and `auth_secret` as `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, or leave out both to use `~/.aws/credentials` |
 
 To restore the latest replica of `web1` into `/restore` (restic asks for the `encryption_password`):
 
 ```
-restic -r /mnt/disk/repo restore latest:/run/usbackup/restic/web1 --tag web1 --target /restore
+restic -r /mnt/usb/offsite/web1/repositories/restic restore latest:/run/usbackup/restic/web1 --target /restore
 ```
 
 `/restore` then holds the version as it was on the backup server (`files/`, `command/`, ...), so the [Restoring](#restoring) table applies. `usbackup restore` does the same without restic's options, see [With UsBackup](#with-usbackup).
@@ -206,7 +214,7 @@ usbackup versions --storage local --source web1
 usbackup healthcheck --max-backup-age 26 --max-replication-age 720
 ```
 
-`stats` shows the last result of every source (`--json` for scripts, `--size` for the size of the latest versions). `versions` reads a storage itself, plain or restic: without `--source` one line per source with its number of versions, the oldest and the newest, otherwise every version of that source. It also lists sources that are on the storage but no longer in the config, and marks versions that are still being written or were left by a crash. A storage that can't be read (an unmounted disk, an unreachable server) is an error, never an empty list. `healthcheck` prints `OK` and exits with 0 when the service is running and every scheduled source had a good backup in the last 26 hours. Otherwise it prints one line per problem and exits with 1, so it's easy to call from a monitoring check or a cron job.
+`stats` shows the last result of every source (`--json` for scripts, `--size` for the size of the latest versions). `versions` reads a storage itself, plain or deduplicated: without `--source` one line per source with its number of versions, the oldest and the newest, otherwise every version of that source. It also lists sources that are on the storage but no longer in the config, and marks versions that are still being written or were left by a crash. A storage that can't be read (an unmounted disk, an unreachable server) is an error, never an empty list. `healthcheck` prints `OK` and exits with 0 when the service is running and every scheduled source had a good backup in the last 26 hours. Otherwise it prints one line per problem and exits with 1, so it's easy to call from a monitoring check or a cron job.
 
 Exit codes: `0` success, `1` a job or a source failed, `2` bad arguments or config.
 
@@ -228,13 +236,13 @@ You still don't need UsBackup to restore anything, for when it isn't available. 
 | `unifi` | `unifi_backup.unifi` | restore it from the UniFi backup settings |
 | `ftp` | the downloaded files, under `ftp/` | upload them back with any FTP client |
 
-Replicas on restic storages are restored with `restic restore`, see [Encrypted offsite copies](#encrypted-offsite-copies).
+Replicas on deduplicated storages are restored with `restic restore`, see [Encrypted offsite copies](#encrypted-offsite-copies).
 
 Restore as root, so owners and permissions come back right. On SELinux hosts, run `restorecon -R` on what you restored, since labels aren't backed up.
 
 ### With UsBackup
 
-`usbackup restore` and `usbackup mount` work the same on every storage, plain or restic, so you don't need to know how a copy is stored:
+`usbackup restore` and `usbackup mount` work the same on every storage, plain or deduplicated, so you don't need to know how a copy is stored:
 
 ```
 usbackup versions --storage local --source web1
@@ -245,7 +253,7 @@ usbackup mount --storage cloud --source web1 --handler files --version 2026-11-2
 - `--handler` picks one part of the version (`files`, `zfs_datasets`, ...). Without it, the command lists the handlers the version has.
 - `--version` is `latest` (the default), a date (`2026-11-27`) or a version name from `usbackup versions`. A date with several versions fails and lists them, so you pick one by name. Versions that are still being written are never used.
 - `restore` copies into a local folder that's empty or doesn't exist yet, and leaves it readable only by root, keeping owners, permissions, ACLs, xattrs, hard links and sparse files. `--path` restores only part of the handler folder and can be given more than once. Paths are kept: `--path /etc/nginx` lands in `/root/restore/etc/nginx/`. To put files back on a host, copy them from there yourself, for example with `rsync -aHAX --numeric-ids`.
-- `mount` shows the version read-only at an empty folder until you press Ctrl-C (or close the terminal), then unmounts it. It works for storages on the backup server and restic storages, not for SSH storages: use `restore` for those.
+- `mount` shows the version read-only at an empty folder until you press Ctrl-C (or close the terminal), then unmounts it. It works for storages on the backup server and deduplicated storages, not for plain SSH storages: use `restore` for those.
 - Both need root. A plain `restore` waits for no one: if a job is using that source, it fails and asks you to try again, so the version can't be pruned halfway.
 
 Try a restore once in a while, before you need one.

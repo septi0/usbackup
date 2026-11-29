@@ -19,5 +19,6 @@ class PruneRunner(Runner):
         
         try:
             await self.apply_retention_policy()
+            await self._context.maintain()
         finally:
             await self._release_lock()
