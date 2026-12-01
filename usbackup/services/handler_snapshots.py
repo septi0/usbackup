@@ -3,7 +3,7 @@ import logging
 from usbackup.libraries.snapshot_repository import SnapshotRepository, RepositoryLockedError, Snapshot, BackupSummary
 from usbackup.libraries.snapshot_backends import backends, open_repository
 from usbackup.libraries.stream_transform import StreamTransform
-from usbackup.libraries.fs import Fs
+from usbackup.libraries.fs import Fs, Entry
 from usbackup.models.host import HostModel
 from usbackup.models.path import PathModel
 from usbackup.models.version import BackupVersionModel
@@ -43,6 +43,9 @@ class HandlerSnapshots:
     async def contains(self, version: BackupVersionModel, handler: str, path: str) -> bool:
         return bool(await self._files(version, handler, path))
 
+    async def entries(self, version: BackupVersionModel, handler: str, path: str) -> list[Entry]:
+        return sorted(Entry(os.path.basename(snapshot.paths[0]), 'f', snapshot.size or 0) for snapshot in await self._files(version, handler, path))
+
     async def write(self, version: BackupVersionModel, handler: str, cmd: list, host: HostModel, name: str, transform: str | None, *, ok_codes: tuple[int, ...] = ()) -> tuple[BackupSummary, str]:
         repository = await self._open()
 
@@ -61,7 +64,7 @@ class HandlerSnapshots:
 
         for snapshot in await self._files(version, handler, path):
             transform = snapshot.tag('transform')
-            await repository.dump(snapshot.id, snapshot.paths[0], os.path.join(target, os.path.basename(snapshot.paths[0])), self._transform(handler, transform, reverse=True) if transform else None)
+            await repository.dump(snapshot.id, snapshot.paths[0], target if target == '-' else os.path.join(target, os.path.basename(snapshot.paths[0])), self._transform(handler, transform, reverse=True) if transform else None)
 
     async def mount(self, handler: str) -> None:
         # a mount shows a version as restore writes it, files kept transformed would look broken there

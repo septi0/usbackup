@@ -2,6 +2,23 @@
 
 User-visible changes per release. Read the "Upgrading" notes before updating a running setup.
 
+## Unreleased
+
+Upgrading:
+
+- Backup handlers written outside UsBackup that back up items (like VMs or datasets) can name their files with the `item_file()` and `file_item()` class methods, so `--path` takes the item's name. See "Handlers are plugins" in CONTRIBUTING.md.
+
+Added:
+
+- `ls` lists one level of a version: files with their sizes, and folders. It takes the same options as `restore`, and `--json`. Deduplicated VM dumps are listed too.
+- `restore --target -` writes one file to stdout, for example straight into `zfs receive` on another host, without a copy on the backup server. Deduplicated VM dumps come out as the original `.vma`.
+- `--path` of `restore` and `ls` takes a VM ID for `proxmox_vms` (`--path 100`) and a dataset for `zfs_datasets` (`--path rpool/data`). When nothing matches, the error lists what the version holds.
+
+Changed:
+
+- `versions` picks `--storage` like `restore`: the one storage the source is backed up to, or without `--source`, the only storage of the config.
+- "Running cleanup jobs" is logged at `--log-level DEBUG` only.
+
 ## 4.2.0
 
 Upgrading:

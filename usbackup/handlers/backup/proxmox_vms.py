@@ -1,3 +1,4 @@
+import re
 import struct
 import hashlib
 from typing import Literal
@@ -188,6 +189,16 @@ class ProxmoxVmsHandler(BackupHandler):
             'none': 'vma',
         }
 
+    @classmethod
+    def item_file(cls, item: str) -> str:
+        return f'vzdump-qemu-{item}'
+
+    @classmethod
+    def file_item(cls, name: str) -> str | None:
+        match = re.fullmatch(r'vzdump-qemu-(\d+)\.vma(\.\w+)?', name)
+
+        return match.group(1) if match else None
+
     async def backup(self) -> None:
         self._logger.info(f'Fetching VM list from "{self._host}"')
         
@@ -228,7 +239,7 @@ class ProxmoxVmsHandler(BackupHandler):
             cmd_options.append(('zstd', str(self._zstd_threads)))
         
         cmd_options = CmdExec.parse_cmd_options(cmd_options)
-        file_name = f'vzdump-qemu-{vm}.{self._compression_types[compress]}'
+        file_name = f'{self.item_file(str(vm))}.{self._compression_types[compress]}'
 
         self._logger.info(f'Streaming vzdump for VM {vm} from "{self._host}"')
 

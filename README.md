@@ -172,14 +172,19 @@ Exit codes: `0` success, `1` a job or a source failed, `2` bad arguments or conf
 Restore with `usbackup restore`, browse with `usbackup mount`. Both only read the storage. Don't change anything inside the storage folders.
 
 ```
-usbackup versions --storage local --source web1
+usbackup versions --source web1
+usbackup ls --source web1 --handler files --path /etc
 usbackup restore --source web1 --path /etc/nginx --target /root/restore
+usbackup restore --source nas --path rpool/data --target - | ssh root@nas zfs receive rpool/data-restored
 usbackup mount --source web1 --version 2026-11-27 --mountpoint /root/browse
 ```
 
 - `--storage` and `--handler` can be left out when there's only one, otherwise the command lists them.
 - `--version` is `latest` (the default), a date (`2026-11-27`) or a version name from `usbackup versions`.
-- `restore` copies into an empty or new local folder, and `--path` restores only part of it. `mount` shows the version read-only until Ctrl-C, except VM dumps with `format: deduplicated`, which are restored instead.
+- `--path` is a path for `files` and `ftp`, a VM ID for `proxmox_vms`, a dataset for `zfs_datasets`, or a file name as `ls` shows it.
+- `ls` lists one level of a version, with file sizes.
+- `restore` copies into an empty or new local folder, and `--path` restores only part of it. `--target -` writes a single file to stdout instead.
+- `mount` shows the version read-only until Ctrl-C, except VM dumps with `format: deduplicated`, which are restored instead.
 
 What a restore gives back:
 

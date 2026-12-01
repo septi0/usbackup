@@ -5,7 +5,7 @@ import datetime
 from abc import ABC, abstractmethod
 from usbackup.libraries.cmd_exec import CmdExec
 from usbackup.libraries.cleanup_queue import CleanupQueue
-from usbackup.libraries.fs import Fs
+from usbackup.libraries.fs import Fs, Entry
 from usbackup.models.source import SourceModel
 from usbackup.models.storage import StorageModel
 from usbackup.models.host import HostModel
@@ -169,9 +169,15 @@ class ContextService(ABC):
         pass
 
     @abstractmethod
+    async def entries(self, version: BackupVersionModel, handler: str, path: str) -> list[Entry]:
+        """
+        What path inside the handler folder of the version directly contains, or the file at path itself. Empty if path isn't there.
+        """
+
+    @abstractmethod
     async def restore(self, version: BackupVersionModel, handler: str, path: str, target: str) -> None:
         """
-        Copy the handler folder of the version, or only path inside it, into the local folder target.
+        Copy the handler folder of the version, or only path inside it, into the local folder target. With target -, the file at path goes to stdout.
         """
 
     @abstractmethod

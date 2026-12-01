@@ -19,6 +19,10 @@ class StorageService:
         self._sources: dict[str, SourceModel] = {source.name: source for source in sources}
         self._logger: logging.Logger = logger
 
+    @property
+    def name(self) -> str:
+        return self._storage.name
+
     def is_configured(self, name: str) -> bool:
         return name in self._sources
 

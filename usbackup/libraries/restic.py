@@ -9,7 +9,7 @@ import datetime
 import subprocess
 from usbackup.libraries.cmd_exec import CmdExec, CmdExecProcessError
 from usbackup.libraries.cleanup_queue import CleanupQueue
-from usbackup.libraries.fs import Fs
+from usbackup.libraries.fs import Fs, Entry
 from usbackup.libraries.stream_transform import StreamTransform
 from usbackup.libraries.snapshot_repository import SnapshotRepository, SnapshotRepositoryError, RepositoryLockedError, Snapshot, BackupSummary
 from usbackup.models.path import PathModel
@@ -79,7 +79,7 @@ class Restic(SnapshotRepository):
         output = await self._exec(['snapshots', '--json', '--no-lock', '--tag', self._source])
 
         # local time like 2026-11-27T05:00:01.123+02:00, versions are named to the second
-        return [Snapshot(snapshot['id'], datetime.datetime.fromisoformat(snapshot['time'][:19]), tags=snapshot.get('tags'), paths=snapshot.get('paths')) for snapshot in json.loads(output or '[]')]
+        return [Snapshot(snapshot['id'], datetime.datetime.fromisoformat(snapshot['time'][:19]), tags=snapshot.get('tags'), paths=snapshot.get('paths'), size=snapshot.get('summary', {}).get('total_bytes_processed')) for snapshot in json.loads(output or '[]')]
 
     async def backup(self, src: PathModel, date: datetime.datetime, *, bwlimit: int | None = None) -> BackupSummary:
         mount_point = self._snapshot_path()
@@ -109,6 +109,9 @@ class Restic(SnapshotRepository):
         return self._summary(output), warning
 
     async def dump(self, snapshot_id: str, path: str, target: str, transform: StreamTransform | None) -> None:
+        # a stream snapshot holds its file at the root, a version under the snapshot path
+        path = path if os.path.isabs(path) else self._snapshot_path(path)
+
         try:
             await CmdExec.stream_to_file(['restic', *self._gen_options(), 'dump', snapshot_id, path], target, transform, env=self._gen_env())
         except CmdExecProcessError as e:
@@ -132,14 +135,15 @@ class Restic(SnapshotRepository):
         except CmdExecProcessError as e:
             raise self._error(e) from e
 
-    async def ls(self, snapshot_id: str, path: str) -> list[str]:
+    async def ls(self, snapshot_id: str, path: str) -> list[Entry]:
         root = self._snapshot_path()
         output = await self._exec(['ls', '--json', '--no-lock', snapshot_id, self._snapshot_path(path)])
         nodes = [json.loads(line) for line in output.splitlines() if line.startswith('{')]
+        types = {'file': 'f', 'dir': 'd', 'symlink': 'l'}
 
-        paths = [os.path.relpath(node['path'], root) for node in nodes if node.get('struct_type') == 'node']
+        entries = [(os.path.relpath(node['path'], root), types.get(node.get('type'), '?'), node.get('size', 0)) for node in nodes if node.get('struct_type') == 'node']
 
-        return ['' if path == '.' else path for path in paths]
+        return [Entry('' if name == '.' else name, kind, size) for name, kind, size in entries]
 
     async def restore(self, snapshot_id: str, path: str, include: str, target: str) -> None:
         # include is a pattern, so the characters of a pattern in a file name have to be escaped

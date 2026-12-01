@@ -3,7 +3,7 @@ import asyncio
 import logging
 import datetime
 from usbackup.libraries.cleanup_queue import CleanupQueue
-from usbackup.libraries.fs import Fs
+from usbackup.libraries.fs import Fs, Entry
 from usbackup.libraries.snapshot_repository import SnapshotRepository, SnapshotRepositoryError, RepositoryLockedError
 from usbackup.libraries.snapshot_backends import open_repository
 from usbackup.models.source import SourceModel
@@ -50,7 +50,7 @@ class DeduplicatedContextService(ContextService):
 
     async def get_handlers(self, version: BackupVersionModel) -> list[str]:
         repository = await self._open()
-        handlers = [os.path.basename(path) for path in await repository.ls(self._snapshot_ids[version.version], '') if path]
+        handlers = [os.path.basename(entry.name) for entry in await repository.ls(self._snapshot_ids[version.version], '') if entry.name]
 
         return list(dict.fromkeys([*handlers, *await self._snapshots.handlers(version)]))
 
@@ -63,12 +63,29 @@ class DeduplicatedContextService(ContextService):
 
         return bool(await repository.ls(self._snapshot_ids[version.version], path))
 
+    async def entries(self, version: BackupVersionModel, handler: str, path: str) -> list[Entry]:
+        repository = await self._open()
+
+        if handler in await self._snapshots.handlers(version):
+            return await self._snapshots.entries(version, handler, path)
+
+        listed = os.path.join(handler, path).rstrip('/')
+        found = await repository.ls(self._snapshot_ids[version.version], listed)
+        itself = next((entry for entry in found if entry.name == listed), None)
+
+        if itself and itself.type != 'd':
+            return [itself._replace(name=os.path.basename(listed))]
+
+        return sorted(entry._replace(name=os.path.basename(entry.name)) for entry in found if os.path.dirname(entry.name) == listed)
+
     async def restore(self, version: BackupVersionModel, handler: str, path: str, target: str) -> None:
         repository = await self._open()
 
         try:
             if handler in await self._snapshots.handlers(version):
                 await self._snapshots.restore(version, handler, path, target)
+            elif target == '-':
+                await repository.dump(self._snapshot_ids[version.version], os.path.join(handler, path), target, None)
             else:
                 await repository.restore(self._snapshot_ids[version.version], handler, path, target)
         except RepositoryLockedError:

@@ -27,6 +27,7 @@ from usbackup.services.job import JobService
 from usbackup.services.storage import StorageService
 from usbackup.services.restore_runner import RestoreRunner
 from usbackup.services.mount_runner import MountRunner
+from usbackup.services.ls_runner import LsRunner
 from usbackup.services.notifier import NotifierService
 from usbackup.services.version_writer import VersionWriterError
 from usbackup.handlers.backup import BackupHandlerError
@@ -114,7 +115,7 @@ class UsBackupManager:
         finally:
             self._release_pid_file(pid_file)
     
-    def versions(self, storage: str, source: str | None, format: str) -> str | bool:
+    def versions(self, storage: str | None, source: str | None, format: str) -> str | bool:
         """ Read the versions on a storage: per source without a source name, otherwise the versions of that source."""
         # a read only query never runs cleanup jobs, which may need slow or unreachable remote hosts
         return self._run_main(self._get_versions, storage, source, format, recover=False)
@@ -125,7 +126,10 @@ class UsBackupManager:
         if os.getuid() != 0:
             raise UsBackupRuntimeError('Restore needs root, to keep the owners of the files')
         
-        target = self._check_empty_folder(target, 'Target', must_exist=False)
+        # - writes the one file to stdout instead of a folder
+        if target != '-':
+            target = self._check_empty_folder(target, 'Target', must_exist=False)
+        
         paths = [self._get_handler_path(path) for path in paths or []]
         
         return self._run_main(self._restore, storage, source, handler, target, version, paths) is True
@@ -139,6 +143,15 @@ class UsBackupManager:
         
         # stopping it (Ctrl-C, a closed terminal) is the normal way out, the cleanup jobs then unmount it
         return self._run_main(self._mount, storage, source, handler, mountpoint, version) is not False
+    
+    def ls(self, storage: str | None, source: str, handler: str | None, *, version: str = 'latest', path: str | None = None, format: str = 'text') -> str | bool:
+        """ List what a handler of a version holds, one level, or the handlers of a version with several."""
+        # the source folders are only readable by root
+        if os.getuid() != 0:
+            raise UsBackupRuntimeError('ls needs root')
+        
+        # a read only query never runs cleanup jobs, which may need slow or unreachable remote hosts
+        return self._run_main(self._ls, storage, source, handler, version, self._get_handler_path(path or ''), format, recover=False)
     
     def stats(self, format: str, size: bool = False) -> None:
         """ Get the current stats of the backup service, optionally with the size of the latest versions."""
@@ -403,7 +416,7 @@ class UsBackupManager:
                 self._cancel_tasks(loop)
                 
                 # run cleanup jobs before exiting
-                self._logger.info("Running cleanup jobs")
+                self._logger.debug("Running cleanup jobs")
                 
                 # failed cleanup jobs stay queued and are retried by the next start
                 try:
@@ -539,17 +552,21 @@ class UsBackupManager:
         
         return False
             
-    async def _get_versions(self, storage_name: str, source: str | None, format: str) -> str:
-        storage = await self._get_storage(storage_name)
-        
+    async def _get_versions(self, storage_name: str | None, source: str | None, format: str) -> str:
         if source:
+            storage = await self._get_source_storage(storage_name, source)
             versions = await storage.get_versions(source)
             
             if not versions and not storage.is_configured(source):
-                raise UsBackupRuntimeError(f'Source "{source}" is neither in the config nor on storage "{storage_name}"')
+                raise UsBackupRuntimeError(f'Source "{source}" is neither in the config nor on storage "{storage.name}"')
             
             return self._format_versions(versions, format)
         
+        # with a single storage in the config there's nothing to choose
+        if not storage_name and len(self._model.storages) != 1:
+            raise UsBackupRuntimeError(f'--storage is required, the storages are: {", ".join(storage.name for storage in self._model.storages)}')
+        
+        storage = await self._get_storage(storage_name or self._model.storages[0].name)
         overview = []
         
         for name in await storage.get_source_names():
@@ -575,6 +592,13 @@ class UsBackupManager:
         await RestoreRunner(context, None, cleanup=self._cleanup, logger=self._logger.getChild(source)).run(version, handler, paths, target)
         
         return True
+    
+    async def _ls(self, storage_name: str | None, source: str, handler: str | None, version: str, path: str, format: str) -> str:
+        storage = await self._get_source_storage(storage_name, source)
+        
+        entries = await LsRunner(storage.context(source), None, cleanup=self._cleanup, logger=self._logger.getChild(source)).run(version, handler, path)
+        
+        return self._format_entries(entries, format)
     
     async def _mount(self, storage_name: str | None, source: str, handler: str | None, mountpoint: str, version: str) -> None:
         storage = await self._get_source_storage(storage_name, source)
@@ -642,6 +666,26 @@ class UsBackupManager:
         rows += [[version['version'], str(version['date']), 'latest' if version['latest'] else '' if version['state'] == 'complete' else version['state']] for version in versions]
         
         return self._format_table(rows) if versions else 'No versions'
+    
+    def _format_entries(self, entries: list, format: str) -> str:
+        types = {'f': 'file', 'd': 'folder', 'l': 'symlink'}
+        
+        if format == 'json':
+            return json.dumps([{'name': entry.name, 'type': types.get(entry.type, 'other'), 'size': None if entry.type == 'd' else entry.size} for entry in entries])
+        
+        rows = [['NAME', 'SIZE']]
+        rows += [[entry.name + '/' if entry.type == 'd' else entry.name, '-' if entry.type == 'd' else self._format_size(entry.size)] for entry in entries]
+        
+        return self._format_table(rows) if entries else 'Empty'
+    
+    def _format_size(self, size: int) -> str:
+        for unit in ('B', 'KiB', 'MiB', 'GiB'):
+            if size < 1024:
+                return f'{size} {unit}' if unit == 'B' else f'{size:.1f} {unit}'
+            
+            size /= 1024
+        
+        return f'{size:.1f} TiB'
     
     def _format_versions_overview(self, overview: list[dict], format: str) -> str:
         if format == 'json':

@@ -4,16 +4,21 @@ Bug reports and ideas are welcome as [GitHub issues](https://github.com/septi0/u
 
 ## Principles
 
-- A change solves a real problem. Features without clear value don't go in.
-- One YAML config. `configtest` catches every mistake it can, with an error that says what to fix.
-- Data is stored in standard formats (files, tar, zfs streams, vzdump dumps, restic repositories), without a format of our own. Where a handler transforms a file for better deduplication, the change is lossless and described in the handler, restore gives back the original file byte for byte, and the stored file alone isn't usable by the original tool.
-- Users restore with `restore` and browse with `mount`, both read-only. No features that expect users to work inside a storage.
-- `mount` shows a version exactly as `restore` would write it. Data stored in a changed form (a transform) isn't mounted, and nothing is built to look inside dumps (VM disks, zfs streams): restore them and use the system's own tools.
-- Nothing is installed on the hosts. They need SSH and the tools a handler uses.
-- Safe by default: a version is complete or gone, a failed run cleans up after itself (also after a crash), secrets never appear on a command line or in a log.
-- The simple solution wins. No options or safeguards for cases that don't realistically happen.
-- Reuse what exists, and remove code a change leaves unused.
-- Breaking changes are allowed between minor versions, with a note in `CHANGELOG.md`.
+- **Useful.** Every feature solves a real problem for someone running backups. One whose value isn't clear isn't added.
+- **Intuitive.** One YAML config with sensible defaults and plain option names. `configtest` catches every mistake it can, and errors say what to do next.
+- **Secure by default.** Least privilege, read-only wherever possible, validate every input. Secrets never appear on a command line or in a log.
+- **Safe by default.** A version is complete or gone. A failed run cleans up after itself, also after a crash.
+- **Exact restores.** Restore gives back exactly what was backed up, byte for byte. How data is stored is internal: users restore with `restore` and browse with `mount`, both read-only, never inside a storage. Proven formats (files, tar, zfs streams, vzdump dumps, restic) are preferred. A stored form of our own (a transform, a new format) is lossless, described in its handler, and needs a clear gain.
+- **Mount shows what restore writes.** Data stored in a changed form (a transform) isn't mounted, and nothing is built to look inside dumps (VM disks, zfs streams): restore them and use the system's own tools.
+- **Nothing on the hosts.** Nothing is installed on the hosts. They need SSH and the tools a handler uses.
+- **Fast and light.** Nothing needless in a backup run or a transfer. Measure changes that add load or change what is stored.
+- **Not over-engineered.** The simplest correct design. No options, layers or guards for needs or cases a homelab or small business setup won't have.
+- **Reuse first.** Find the existing helper or pattern before writing one. One rule lives in one place.
+- **Tidy and readable.** Clear names, small functions, no dead code, and fix the cause of a problem, not the symptom. Remove what a change leaves unused in the same change.
+- **Respect the layers.** Handlers are plugins and the core never knows them (see [Handlers are plugins](#handlers-are-plugins)). Runners and commands never check a storage's format (see [How a backup run works](#how-a-backup-run-works)).
+- **Backups in production.** Config and stored data compatibility matter: versions made by a release stay restorable by later ones. Breaking changes are allowed between minor versions, with a note in `CHANGELOG.md`. An old config form is rejected by `configtest`, with an error that says what to change.
+- **Match the surrounding code.** Same naming, idiom and formatting. Code clear enough to need few comments. Where one helps, a single short line.
+- **Test your changes.** Test by hand on scratch data (see [Testing](#testing)), never on real backups or a real config.
 
 ## Getting started
 
@@ -60,11 +65,11 @@ A backup handler gets two objects and does everything through them:
 - `self._host` (`SourceHost`): `exec(cmd)` runs a command on the source host, and `async with cleanup(cmd)` runs a command there when the block ends, also after a crash (removing a snapshot or an archive it created).
 - `self._writer` (`VersionWriter`): the only way it stores data. `stream()` stores a command's output, `copy_file()` the content of one file under a name of its choosing, `copy_tree()` a file or folder with its metadata, `write()` data from Python, and `unchanged()` keeps a file the previous version already has. The handler gives names inside its part of the version, the writer knows the destination, the format (a folder or a repository) and the previous version.
 
-A source takes each handler once, so a handler owns its part of the version. Several things of one kind are options of one handler (a list, like `commands`), never repeated handlers. A handler that backs up several things of one kind (datasets, VMs) picks them with `self._select(items, limit, exclude, what)`. A failed command, on the host or in the writer, raises `CmdExecProcessError`: a handler catches it only to say what failed, and raises `BackupHandlerError` (`NotificationHandlerError` for notifications) for its own failures.
+A source takes each handler once, so a handler owns its part of the version. Several things of one kind are options of one handler (a list, like `commands`), never repeated handlers. A handler that backs up several things of one kind (datasets, VMs) picks them with `self._select(items, limit, exclude, what)`, and names their files with its class method `item_file(item)`. Its `file_item(name)` turns a stored file name back into the item, so `restore` and `ls` take `--path 100` for a VM. A failed command, on the host or in the writer, raises `CmdExecProcessError`: a handler catches it only to say what failed, and raises `BackupHandlerError` (`NotificationHandlerError` for notifications) for its own failures.
 
 A handler never sees paths of the storage, `Fs`, `FsTransfer`, the cleanup queue or a `SnapshotRepository`. Its own transforms derive from `StreamTransform`. Notification handlers have no host and nothing to clean up: they use `CmdExec` (commands on the backup server) and `arequest` (HTTP).
 
-The core never knows the handlers. It loads them by name and only calls what every handler has (`backup()`, `notify()`, `required_tools()`, `deduplicated`, `transforms`). No handler names or handler-specific conditions in the core (`if handler == 'files'`), and no library written for one handler. "Another handler may need it later" is no reason to move handler code into the core.
+The core never knows the handlers. It loads them by name and only calls what every handler has (`backup()`, `notify()`, `required_tools()`, `deduplicated`, `transforms`, `item_file()`, `file_item()`). No handler names or handler-specific conditions in the core (`if handler == 'files'`), and no library written for one handler. "Another handler may need it later" is no reason to move handler code into the core.
 
 Handlers outside the project build on these capabilities: keep them small, and change them as carefully as the config.
 
@@ -91,7 +96,6 @@ On a deduplicated storage, each source has its own repository in `<source>/repos
 - In the core, anything that can be remote goes through the helpers: `Fs` for operations on a path, `FsTransfer` for copies between paths, `CmdExec.exec(host=...)` for running a program on a host. Plain `os` calls only for paths that are always local, like the version a backup writes.
 - A tool a new option needs on the backup server is declared in the model's `required_tools()`.
 - Log through the logger you were given. The job report is built from it.
-- Comments are short, one line where something isn't obvious.
 
 ## Things that bite
 

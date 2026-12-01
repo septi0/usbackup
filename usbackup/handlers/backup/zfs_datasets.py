@@ -16,6 +16,15 @@ class ZfsDatasetsHandler(BackupHandler):
         self._exclude: list[str] = model.exclude
         self._compressed: bool = model.compressed
 
+    @classmethod
+    def item_file(cls, item: str) -> str:
+        # a file name can't hold a /, so rpool/data and rpool_data name the same file
+        return item.replace('/', '_')
+
+    @classmethod
+    def file_item(cls, name: str) -> str | None:
+        return name.removesuffix('.zfs') if name.endswith('.zfs') else None
+
     async def backup(self) -> None:
         self._logger.info(f'Fetching datasets from "{self._host}"')
 
@@ -25,8 +34,7 @@ class ZfsDatasetsHandler(BackupHandler):
 
         for dataset in self._select(datasets, self._limit, self._exclude, 'datasets'):
             zfs_snapshot_name = f'{dataset}@backup-{self._id}'
-            # zfs dataset without /
-            file_name = dataset.replace('/', '_') + '.zfs'
+            file_name = self.item_file(dataset) + '.zfs'
 
             self._logger.info(f'Creating snapshot "{zfs_snapshot_name}" on "{self._host}"')
 

@@ -3,6 +3,7 @@ import asyncio
 import hashlib
 import shlex
 import os
+import sys
 from usbackup.models.host import HostModel
 from usbackup.libraries.stream_transform import StreamTransform
 from typing import IO, Any
@@ -177,15 +178,33 @@ class CmdExec:
         return out.decode('utf-8').strip(), warning
 
     @classmethod
-    async def stream_to_file(cls, cmd: list, path: str, transform: StreamTransform | None, *, env: dict | None = None) -> None:
+    async def stream_to_file(cls, cmd: list, path: str, transform: StreamTransform | None, *, env: dict | None = None, host: HostModel | None = None) -> None:
         """
-        Write the stdout of the local cmd through transform into the local file at path, failing if either fails.
+        Write the stdout of cmd, run on host, through transform into the new local file at path, or to stdout when path is -, failing if either fails.
         """
+        if path == '-':
+            return await cls._stream_to_stdout(cmd, host, transform, env=env)
+
         with open(path, 'xb') as file:
             async def write(data: bytes) -> None:
                 file.write(data)
 
-            await cls._read_through(cmd, None, transform, write, env=env)
+            await cls._read_through(cmd, host, transform, write, env=env)
+
+    @classmethod
+    async def _stream_to_stdout(cls, cmd: list, host: HostModel | None, transform: StreamTransform | None, *, env: dict | None = None) -> None:
+        out = sys.stdout.buffer
+
+        async def write(data: bytes) -> None:
+            out.write(data)
+
+        try:
+            await cls._read_through(cmd, host, transform, write, env=env)
+            out.flush()
+        except BrokenPipeError:
+            # whatever reads the output stopped, Python would otherwise fail again flushing stdout at exit
+            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+            raise CmdExecError('The output was closed before the whole file was sent')
 
     @classmethod
     async def _read_through(cls, cmd: list, host: HostModel | None, transform: StreamTransform | None, write, *, env: dict | None = None, ok_codes: tuple[int, ...] = ()) -> str:
@@ -211,7 +230,14 @@ class CmdExec:
             if transform:
                 transform.finish()
         except BaseException:
+            # asyncio only sees the process end once its output is read to the end, so the rest is read and dropped
+            async def drop_rest() -> None:
+                while await process.stdout.read(cls._read_size):
+                    pass
+
+            rest = asyncio.ensure_future(drop_rest())
             await cls._terminate(process)
+            await rest
             raise
         finally:
             await err

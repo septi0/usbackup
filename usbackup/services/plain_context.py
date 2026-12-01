@@ -6,7 +6,7 @@ import logging
 import datetime
 from usbackup.libraries.cmd_exec import CmdExec
 from usbackup.libraries.cleanup_queue import CleanupQueue
-from usbackup.libraries.fs import Fs
+from usbackup.libraries.fs import Fs, Entry
 from usbackup.libraries.fs_transfer import FsTransfer
 from usbackup.libraries.snapshot_repository import RepositoryLockedError
 from usbackup.models.source import SourceModel
@@ -58,9 +58,19 @@ class PlainContextService(ContextService):
 
         return await Fs.exists(version.path.join(path))
 
+    async def entries(self, version: BackupVersionModel, handler: str, path: str) -> list[Entry]:
+        if handler in await self._snapshots.handlers(version):
+            return await self._snapshots.entries(version, handler, path)
+
+        return await Fs.entries(version.path.join(os.path.join(handler, path)))
+
     async def restore(self, version: BackupVersionModel, handler: str, path: str, target: str) -> None:
         if handler in await self._snapshots.handlers(version):
             return await self._snapshots.restore(version, handler, path, target)
+
+        if target == '-':
+            src = version.path.join(os.path.join(handler, path))
+            return await CmdExec.stream_to_file(['cat', '--', src.path], target, None, host=src.host)
 
         # the ./ marks where the kept part of the path starts, so path lands in target as it is inside the handler folder
         src = version.path.join(os.path.join(handler, '.', path))

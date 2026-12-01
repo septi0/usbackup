@@ -23,6 +23,20 @@ class BackupHandler(ABC):
 
         self._id: str = str(uuid.uuid4())
 
+    @classmethod
+    def item_file(cls, item: str) -> str:
+        """
+        The file name, without its extension, an item (e.g. a VM) is stored under. Also accepts what file_item() returns.
+        """
+        return item
+
+    @classmethod
+    def file_item(cls, name: str) -> str | None:
+        """
+        The item a stored file holds, as the user names it, or None for files that aren't items.
+        """
+        return None
+
     def _select(self, items: list, limit: list, exclude: list, what: str) -> list:
         """
         The items found on the host that limit (all when empty) and exclude leave, logged as what (e.g. "VMs").

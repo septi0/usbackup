@@ -2,6 +2,7 @@ import asyncio
 import datetime
 from abc import ABC, abstractmethod
 from usbackup.libraries.cleanup_queue import CleanupQueue
+from usbackup.libraries.fs import Entry
 from usbackup.libraries.stream_transform import StreamTransform
 from usbackup.models.path import PathModel
 from usbackup.models.host import HostModel
@@ -15,11 +16,13 @@ class RepositoryLockedError(SnapshotRepositoryError):
     pass
 
 class Snapshot:
-    def __init__(self, id: str, date: datetime.datetime, *, tags: list[str] | None = None, paths: list[str] | None = None) -> None:
+    def __init__(self, id: str, date: datetime.datetime, *, tags: list[str] | None = None, paths: list[str] | None = None, size: int | None = None) -> None:
         self._id: str = id
         self._date: datetime.datetime = date
         self._tags: list[str] = tags or []
         self._paths: list[str] = paths or []
+        # the bytes the snapshot was made of, None if the backend doesn't say
+        self._size: int | None = size
 
     @property
     def id(self) -> str:
@@ -36,6 +39,10 @@ class Snapshot:
     @property
     def paths(self) -> list[str]:
         return self._paths
+
+    @property
+    def size(self) -> int | None:
+        return self._size
 
     def tag(self, name: str) -> str | None:
         """
@@ -150,7 +157,8 @@ class SnapshotRepository(ABC):
     @abstractmethod
     async def dump(self, snapshot_id: str, path: str, target: str, transform: StreamTransform | None) -> None:
         """
-        Write the file path of the snapshot through transform into the new local file target.
+        Write the file path of the snapshot through transform into the new local file target, or to stdout when target is -.
+        path is relative to the version, or absolute for the file of a stream snapshot (see backup_stream).
         """
 
     @abstractmethod
@@ -160,9 +168,9 @@ class SnapshotRepository(ABC):
         """
 
     @abstractmethod
-    async def ls(self, snapshot_id: str, path: str) -> list[str]:
+    async def ls(self, snapshot_id: str, path: str) -> list[Entry]:
         """
-        Path and what it directly contains in the snapshot, relative to the version (its root is ''), empty if path isn't there.
+        Path and what it directly contains in the snapshot, named relative to the version (its root is ''), empty if path isn't there.
         """
 
     @abstractmethod

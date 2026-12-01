@@ -1,10 +1,13 @@
+import os
 import logging
 import datetime
 import uuid
 from usbackup.libraries.cleanup_queue import CleanupQueue
+from usbackup.libraries.fs import Entry
 from usbackup.models.version import BackupVersionModel
 from usbackup.models.retention_policy import RetentionPolicyModel
 from usbackup.services.context import ContextService
+from usbackup.handlers import dynamic_loader
 from usbackup.exceptions import UsBackupRuntimeError
 
 __all__ = ['Runner']
@@ -119,6 +122,42 @@ class Runner:
             raise UsBackupRuntimeError(f'{problem}, version "{version}" has: {", ".join(handlers)}')
         
         return handler
+    
+    async def _resolve_paths(self, version: BackupVersionModel, handler: str, paths: list[str]) -> list[str]:
+        """
+        The paths inside the handler folder that paths name: each as it is, or an item of the handler (e.g. a VM id) by its files.
+        """
+        resolved = []
+        
+        for path in paths:
+            if await self._context.version_contains(version, os.path.join(handler, path)):
+                resolved.append(path)
+                continue
+            
+            entries = await self._context.entries(version, handler, '')
+            items = self._handler_class(handler)
+            matched = [entry.name for entry in entries if items and items.file_item(entry.name) is not None and items.item_file(items.file_item(entry.name)) == items.item_file(path)]
+            
+            if not matched:
+                choices = self._choices(handler, entries) if items and any(items.file_item(entry.name) for entry in entries) else ''
+                raise UsBackupRuntimeError(f'"{path}" not found in the "{handler}" folder of version "{version}"' + (f', it has: {choices}' if choices else ''))
+            
+            resolved += matched
+        
+        return resolved
+    
+    def _choices(self, handler: str, entries: list[Entry]) -> str:
+        # items by the names the user knows them by, other files by their own
+        items = self._handler_class(handler)
+        
+        return ', '.join((items.file_item(entry.name) if items else None) or entry.name for entry in entries)
+    
+    def _handler_class(self, handler: str):
+        try:
+            return dynamic_loader('backup', handler)
+        except ImportError:
+            # a handler that isn't installed anymore has no item names, its files are still found by their own
+            return None
     
     async def _acquire_lock(self) -> bool:
         holder = f'{self._cleanup.claim()}/{self._id}'

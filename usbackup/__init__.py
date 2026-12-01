@@ -70,7 +70,7 @@ def main():
     
     versions_parser = subparsers.add_parser('versions', help='Show the versions on a storage, read from the storage itself')
     
-    versions_parser.add_argument('--storage', dest='storage', required=True, help='Name of the storage to read')
+    versions_parser.add_argument('--storage', dest='storage', help='Name of the storage to read (default: the one storage the source is backed up to, or the only storage of the config)')
     versions_parser.add_argument('--source', dest='source', help='Show the versions of this source (if not provided, a summary of every source on the storage is shown)')
     versions_parser.add_argument('--json', dest='json', action='store_true', help='Output the versions in JSON format')
     
@@ -80,8 +80,8 @@ def main():
     restore_parser.add_argument('--source', dest='source', required=True, help='Name of the source to restore')
     restore_parser.add_argument('--handler', dest='handler', help='Handler folder to restore, e.g. files (default: the only handler of the version, otherwise they are listed)')
     restore_parser.add_argument('--version', dest='version', default='latest', help='latest (default), a date (YYYY-MM-DD) with a single version, or a version name shown by "usbackup versions"')
-    restore_parser.add_argument('--path', dest='paths', action='append', help='Path inside the handler folder to restore instead of all of it, e.g. /etc/nginx for files. Can be used multiple times')
-    restore_parser.add_argument('--target', dest='target', required=True, help='Local folder to restore into, empty or not existing yet')
+    restore_parser.add_argument('--path', dest='paths', action='append', help='Path inside the handler folder to restore instead of all of it, e.g. /etc/nginx for files, a VM ID for proxmox_vms or a dataset for zfs_datasets. Can be used multiple times')
+    restore_parser.add_argument('--target', dest='target', required=True, help='Local folder to restore into, empty or not existing yet, or - to write one file to stdout')
     
     mount_parser = subparsers.add_parser('mount', help='Show one handler of a version read-only at an empty folder, until stopped with Ctrl-C')
     
@@ -90,6 +90,15 @@ def main():
     mount_parser.add_argument('--handler', dest='handler', help='Handler folder to mount, e.g. files (default: the only handler of the version, otherwise they are listed)')
     mount_parser.add_argument('--version', dest='version', default='latest', help='latest (default), a date (YYYY-MM-DD) with a single version, or a version name shown by "usbackup versions"')
     mount_parser.add_argument('--mountpoint', dest='mountpoint', required=True, help='Existing empty local folder to mount at')
+    
+    ls_parser = subparsers.add_parser('ls', help='List one level of a handler of a version: files with their sizes and folders')
+    
+    ls_parser.add_argument('--storage', dest='storage', help='Name of the storage to read (default: the one storage the source is backed up to)')
+    ls_parser.add_argument('--source', dest='source', required=True, help='Name of the source to list')
+    ls_parser.add_argument('--handler', dest='handler', help='Handler folder to list, e.g. files (default: the only handler of the version, otherwise the handlers are listed)')
+    ls_parser.add_argument('--version', dest='version', default='latest', help='latest (default), a date (YYYY-MM-DD) with a single version, or a version name shown by "usbackup versions"')
+    ls_parser.add_argument('--path', dest='path', help='Path inside the handler folder to list, e.g. /etc for files, a VM ID for proxmox_vms or a dataset for zfs_datasets')
+    ls_parser.add_argument('--json', dest='json', action='store_true', help='Output the list in JSON format')
     
     configtest_parser = subparsers.add_parser('configtest', help='Test the configuration file')
     stats_parser = subparsers.add_parser('stats', help='Show some stats')
@@ -191,6 +200,13 @@ def main():
         elif args.command == 'mount':
             if not usbackup.mount(args.storage, args.source, args.handler, args.mountpoint, version=args.version):
                 sys.exit(1)
+        elif args.command == 'ls':
+            listing = usbackup.ls(args.storage, args.source, args.handler, version=args.version, path=args.path, format='json' if args.json else 'text')
+            
+            if not isinstance(listing, str):
+                sys.exit(1)
+            
+            print(listing)
         elif args.command == 'versions':
             versions = usbackup.versions(args.storage, args.source, format='json' if args.json else 'text')
             

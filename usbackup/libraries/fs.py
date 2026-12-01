@@ -2,16 +2,23 @@ import os
 import ssl
 import stat
 import asyncio
+from typing import NamedTuple
 from usbackup.libraries.cmd_exec import CmdExec, CmdExecProcessError
 from usbackup.models.path import PathModel
 
-__all__ = ['Fs', 'FsError']
+__all__ = ['Fs', 'FsError', 'Entry']
 
 class FsError(Exception):
     """
     Custom exception for filesystem errors.
     """
     pass
+
+class Entry(NamedTuple):
+    name: str
+    # f file, d folder, l symlink, anything else as find's %y gives it
+    type: str
+    size: int
 
 class Fs:
     # exit code ssh returns when the connection itself fails
@@ -56,7 +63,25 @@ class Fs:
             list = ''
         
         return list.splitlines()
-    
+
+    @classmethod
+    async def entries(cls, path: PathModel) -> list[Entry]:
+        """
+        What the folder at path directly contains, or the file at path itself. Empty if path doesn't exist.
+        """
+        try:
+            # null separated, a name can hold any other character
+            output = await cls._exec(path, ['find', path.path, '-maxdepth', '1', '-printf', r'%d %y %s %f\0'])
+        except CmdExecProcessError as e:
+            cls._raise_connection_error(path, e)
+            return []
+
+        found = [line.split(' ', 3) for line in output.split('\0') if line]
+        # depth 0 is path itself, listed only when it's not a folder
+        entries = [Entry(name, kind, int(size)) for depth, kind, size, name in found if depth == '1' or kind != 'd']
+
+        return sorted(entries)
+
     @classmethod
     async def rm(cls, path: PathModel) -> None:
         """
