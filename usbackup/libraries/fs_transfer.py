@@ -15,6 +15,9 @@ class FsTransferError(Exception):
 
 
 class FsTransfer:
+    # commands that compress a stream for stream(compress=...), all write to stdout
+    _compressors: dict[str, str] = {'zstd': 'zstd -q -c', 'gzip': 'gzip -c'}
+
     @classmethod
     async def copy_tree(cls, src: PathModel, dst: PathModel, *, relative: bool = False, exclude: list[str] = [], link_dest: PathModel | None = None, bwlimit: int | None = None, live_source: bool = False, reuse_ssh: bool = False) -> tuple[str, str]:
         """
@@ -33,17 +36,13 @@ class FsTransfer:
         return await Rsync.copy(src, dst, relative=relative, exclude=exclude, link_dest=link_dest, bwlimit=bwlimit, live_source=live_source, reuse_ssh=reuse_ssh)
 
     @classmethod
-    async def stream(cls, cmd: list, host: HostModel, dst: PathModel, *, ok_codes: tuple[int, ...] = (), reuse_ssh: bool = False) -> str:
+    async def stream(cls, cmd: list, host: HostModel, dst: PathModel, *, ok_codes: tuple[int, ...] = (), compress: str | None = None, reuse_ssh: bool = False) -> str:
         """
-        Write the output of cmd, run on host, into the file at dst. Each side can be local or remote.
+        Write the output of cmd, run on host, into the file at dst, compressed where dst is when compress is zstd or gzip. Each side can be local or remote.
         Exit codes of cmd in ok_codes count as success, its error output is then returned as a warning.
         """
-        # the path is passed as an argument so it is never interpreted by the shell
-        return await CmdExec.pipe(cmd, ["sh", "-c", 'cat > "$1"', "sh", dst.path], src_host=host, dst_host=dst.host, src_ok_codes=ok_codes, reuse_ssh=reuse_ssh)
+        # compressed on the writing side, so a failing cmd is never hidden behind a successful compressor
+        writer = cls._compressors[compress] if compress else 'cat'
 
-    @classmethod
-    async def copy_file(cls, src: PathModel, dst: PathModel, *, reuse_ssh: bool = False) -> None:
-        """
-        Copy the content of the single file at src to dst, without its metadata. Each side can be local or remote.
-        """
-        await cls.stream(["cat", src.path], src.host, dst, reuse_ssh=reuse_ssh)
+        # the path is passed as an argument so it is never interpreted by the shell
+        return await CmdExec.pipe(cmd, ["sh", "-c", f'{writer} > "$1"', "sh", dst.path], src_host=host, dst_host=dst.host, src_ok_codes=ok_codes, reuse_ssh=reuse_ssh)

@@ -11,6 +11,7 @@ from usbackup.models.storage import StorageModel
 from usbackup.models.version import BackupVersionModel
 from usbackup.models.path import PathModel
 from usbackup.services.context import ContextService
+from usbackup.services.handler_snapshots import HandlerSnapshots
 from usbackup.exceptions import UsBackupRuntimeError
 
 __all__ = ['DeduplicatedContextService']
@@ -32,6 +33,8 @@ class DeduplicatedContextService(ContextService):
         self._repository: SnapshotRepository | None = None
         self._repository_exists: bool = False
         self._snapshot_ids: dict[str, str] = {}
+        # the deduplicated handlers' parts of the versions it copies, in the same repository
+        self._snapshots: HandlerSnapshots = HandlerSnapshots(self._destination, self._password, source.name, logger=logger)
 
         # the repository can't hold our lock file, so the lock is kept on this server
         self._lock_path: PathModel = PathModel.model_validate(os.path.join(SnapshotRepository.lock_dir, storage.name, source.name, 'backup.lock'))
@@ -47,11 +50,16 @@ class DeduplicatedContextService(ContextService):
 
     async def get_handlers(self, version: BackupVersionModel) -> list[str]:
         repository = await self._open()
+        handlers = [os.path.basename(path) for path in await repository.ls(self._snapshot_ids[version.version], '') if path]
 
-        return [os.path.basename(path) for path in await repository.ls(self._snapshot_ids[version.version], '') if path]
+        return list(dict.fromkeys([*handlers, *await self._snapshots.handlers(version)]))
 
     async def version_contains(self, version: BackupVersionModel, path: str) -> bool:
         repository = await self._open()
+        handler, _, rest = path.partition('/')
+
+        if handler in await self._snapshots.handlers(version):
+            return await self._snapshots.contains(version, handler, rest)
 
         return bool(await repository.ls(self._snapshot_ids[version.version], path))
 
@@ -59,12 +67,18 @@ class DeduplicatedContextService(ContextService):
         repository = await self._open()
 
         try:
-            await repository.restore(self._snapshot_ids[version.version], handler, path, target)
+            if handler in await self._snapshots.handlers(version):
+                await self._snapshots.restore(version, handler, path, target)
+            else:
+                await repository.restore(self._snapshot_ids[version.version], handler, path, target)
         except RepositoryLockedError:
             raise UsBackupRuntimeError(self._busy_message)
 
     async def mount(self, version: BackupVersionModel, handler: str, mountpoint: str, cleanup: CleanupQueue) -> asyncio.Future:
         repository = await self._open()
+
+        if handler in await self._snapshots.handlers(version):
+            await self._snapshots.mount(handler)
 
         try:
             folder, mounted = await repository.mount(self._snapshot_ids[version.version], handler, mountpoint, cleanup)
@@ -90,6 +104,7 @@ class DeduplicatedContextService(ContextService):
         repository = await self._open()
 
         if self._repository_exists:
+            await self._snapshots.remove_orphans(await self.get_versions())
             return
 
         # the backend creates the folders below with the server's default mode, so the source folder keeps everyone else out
@@ -105,18 +120,28 @@ class DeduplicatedContextService(ContextService):
         # a snapshot only exists once it is saved, there is nothing to create before
         return BackupVersionModel(version_date.strftime(self._version_format), self._destination, version_date)
 
-    async def write_version(self, version: BackupVersionModel, src: PathModel, previous: BackupVersionModel | None, *, bwlimit: int | None = None) -> None:
+    async def write_version(self, version: BackupVersionModel, src: PathModel, previous: BackupVersionModel | None, *, bwlimit: int | None = None, snapshots: HandlerSnapshots | None = None) -> None:
         repository = await self._open()
         await self._ensure_versions_cache()
 
+        # the handler snapshots first, the version only exists once its own snapshot is saved
+        copied = await self._snapshots.copy(snapshots, version) if snapshots else []
+
         self._logger.info(f'Replicating "{src}" to {repository.name} repository "{repository.location}"')
 
-        # the backend finds unchanged data itself, previous isn't needed
-        summary = await repository.backup(src, version.date, bwlimit=bwlimit)
+        try:
+            # the backend finds unchanged data itself, previous isn't needed
+            summary = await repository.backup(src, version.date, bwlimit=bwlimit)
+        except BaseException:
+            # copies without their version are removed now, or after a crash by the next run (remove_orphans)
+            try:
+                await self._snapshots.remove(copied)
+            except Exception as e:
+                self._logger.warning(f'Copied handler snapshots of the failed version are removed by the next run. {e}')
 
-        counts = [f'{summary.files_new} new' if summary.files_new is not None else None, f'{summary.files_changed} changed files' if summary.files_changed is not None else None, f'{summary.bytes_added / 1048576:.1f} MiB added' if summary.bytes_added is not None else None]
-        details = ', '.join(count for count in counts if count)
-        self._logger.info(f'Snapshot {summary.snapshot_id[:8]} saved' + (f': {details}' if details else ''))
+            raise
+
+        self._logger.info(summary)
 
         self._snapshot_ids[version.version] = summary.snapshot_id
         self._versions.append(version)
@@ -126,7 +151,8 @@ class DeduplicatedContextService(ContextService):
         await self._ensure_versions_cache()
 
         try:
-            await repository.forget(self._snapshot_ids[version.version])
+            # the version's own snapshot and its handler snapshots go together, never a part alone
+            await repository.forget([self._snapshot_ids[version.version], *[snapshot.id for snapshot in await self._snapshots.snapshots(version)]])
         except RepositoryLockedError as e:
             # another job holds the repository, the snapshot is removed by the next run instead
             self._logger.warning(f'Repository is locked, snapshot "{version}" is kept until the next run. {e}')
@@ -166,7 +192,8 @@ class DeduplicatedContextService(ContextService):
         # before the first replication there is no repository, so no snapshots either
         snapshots = await repository.snapshots() if self._repository_exists else []
 
-        for snapshot in snapshots:
+        # handler snapshots are parts of a version, not versions of their own
+        for snapshot in [snapshot for snapshot in snapshots if not snapshot.tag('handler')]:
             version = snapshot.date.strftime(self._version_format)
 
             self._snapshot_ids[version] = snapshot.id

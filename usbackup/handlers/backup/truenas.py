@@ -1,5 +1,3 @@
-from usbackup.libraries.fs_transfer import FsTransfer
-from usbackup.models.path import PathModel
 from usbackup.handlers.backup import HandlerBaseModel, BackupHandler
 
 class TruenasHandlerModel(HandlerBaseModel):
@@ -11,11 +9,9 @@ class TruenasHandler(BackupHandler):
     def __init__(self, model: TruenasHandlerModel, *args, **kwargs) -> None:
         super().__init__(model, *args, **kwargs)
 
-    async def backup(self, dest: PathModel, dest_link: PathModel | None = None) -> None:
-        self._logger.info(f'Copying config files from "{self._host}" to "{dest.path}"')
-        
-        db_path = PathModel(path='/data/freenas-v1.db', host=self._host)
-        secret_path = PathModel(path='/data/pwenc_secret', host=self._host)
-        
-        await FsTransfer.copy_tree(db_path, dest)
-        await FsTransfer.copy_tree(secret_path, dest)
+    async def backup(self) -> None:
+        self._logger.info(f'Copying config files from "{self._host}"')
+
+        # copied with owners, modes and times
+        await self._writer.copy_tree('/data/freenas-v1.db')
+        await self._writer.copy_tree('/data/pwenc_secret')

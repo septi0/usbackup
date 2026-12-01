@@ -52,7 +52,7 @@ class ReplicationRunner(Runner):
             self._track_inconsistent_version(version)
 
         try:
-            await self._context.write_version(version, replicate_version.path, previous, bwlimit=self._bwlimit)
+            await self._context.write_version(version, replicate_version.path, previous, bwlimit=self._bwlimit, snapshots=replicate_context.handler_snapshots)
 
             if not self._context.atomic_versions:
                 self._untrack_inconsistent_version()

@@ -39,7 +39,7 @@ class SlackHandler(NotificationHandler):
         resp = await arequest_post(self._slack_get_url, headers=headers, params=payload)
 
         if resp.status_code != 200 or not resp.json().get("ok"):
-            raise NotificationHandlerError(f"Slack exception: code: {resp.status_code}, response: {resp.text}", 1001)
+            raise NotificationHandlerError(f"Slack exception: code: {resp.status_code}, response: {resp.text}")
 
         resp_json = resp.json()
         upload_url = resp_json["upload_url"]
@@ -48,7 +48,7 @@ class SlackHandler(NotificationHandler):
         upload_resp = await arequest_post(upload_url, data=file)
 
         if upload_resp.status_code != 200:
-            raise NotificationHandlerError(f"Slack upload exception: code: {upload_resp.status_code}, response: {upload_resp.text}", 1002)
+            raise NotificationHandlerError(f"Slack upload exception: code: {upload_resp.status_code}, response: {upload_resp.text}")
 
         payload = {
             "files": [
@@ -64,4 +64,4 @@ class SlackHandler(NotificationHandler):
         send_resp = await arequest_post(self._slack_complete_url, headers=headers, json=payload)
 
         if send_resp.status_code != 200 or not send_resp.json().get("ok"):
-            raise NotificationHandlerError(f"Slack exception: code: {send_resp.status_code}, response: {send_resp.text}", 1003)
+            raise NotificationHandlerError(f"Slack exception: code: {send_resp.status_code}, response: {send_resp.text}")

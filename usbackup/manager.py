@@ -18,6 +18,7 @@ from usbackup.libraries.fs_transfer import FsTransferError
 from usbackup.libraries.datastore import Datastore
 from usbackup.libraries.snapshot_repository import SnapshotRepository, SnapshotRepositoryError
 from usbackup.libraries.snapshot_backends import backends
+from usbackup.libraries.stream_transform import StreamTransformError
 from usbackup.models.usbackup import UsBackupModel
 from usbackup.models.job import JobModel
 from usbackup.models.source import SourceModel
@@ -27,6 +28,9 @@ from usbackup.services.storage import StorageService
 from usbackup.services.restore_runner import RestoreRunner
 from usbackup.services.mount_runner import MountRunner
 from usbackup.services.notifier import NotifierService
+from usbackup.services.version_writer import VersionWriterError
+from usbackup.handlers.backup import BackupHandlerError
+from usbackup.handlers.notification import NotificationHandlerError
 from usbackup.exceptions import UsBackupRuntimeError, GracefulExit
 from usbackup.utils.logging import OperationalErrorFormatter
 from typing import Any
@@ -62,13 +66,19 @@ class UsBackupManager:
         if missing:
             raise UsBackupRuntimeError(f'Missing tools on this server: {", ".join(missing)}')
         
-        for backend in dict.fromkeys(backend for storage in self._model.storages for backend in backends.get(storage.format, [])):
+        # deduplicated handlers keep their parts in a repository of the same backends
+        handler_formats = ['deduplicated' for source in self._model.sources for handler in source.handlers if handler.deduplicated]
+        
+        for backend in dict.fromkeys(backend for format in [*[storage.format for storage in self._model.storages], *handler_formats] for backend in backends.get(format, [])):
             try:
-                backend.check_requirements()
+                warning = backend.check_requirements()
             except SnapshotRepositoryError as e:
                 raise UsBackupRuntimeError(str(e))
             
-            if backend.needs_root and os.getuid() != 0:
+            if warning:
+                self._logger.warning(warning)
+            
+            if backend.needs_root and os.getuid() != 0 and any(backend in backends.get(storage.format, []) for storage in self._model.storages):
                 storages = [storage.name for storage in self._model.storages if backend in backends.get(storage.format, [])]
                 raise UsBackupRuntimeError(f'Storages {", ".join(storages)} need UsBackup to run as root, {backend.name} mounts the versions it backs up')
     
@@ -287,8 +297,8 @@ class UsBackupManager:
             handler = logging.StreamHandler()
 
         handler.setLevel(levels[log_level])
-        # an unreachable host or a wrong password is the world's fault, its traceback only shows when debugging
-        one_line = (UsBackupRuntimeError, CmdExecProcessError, SnapshotRepositoryError, FsError, FsTransferError) if levels[log_level] > logging.DEBUG else ()
+        # an unreachable host, a wrong password or unexpected data is the world's fault, its traceback only shows when debugging
+        one_line = (UsBackupRuntimeError, CmdExecProcessError, SnapshotRepositoryError, FsError, FsTransferError, BackupHandlerError, NotificationHandlerError, VersionWriterError, StreamTransformError) if levels[log_level] > logging.DEBUG else ()
         handler.setFormatter(OperationalErrorFormatter(format, one_line=one_line))
 
         logger.addHandler(handler)
@@ -744,10 +754,20 @@ class UsBackupManager:
         if not latest or not os.path.isdir(latest):
             return 'unavailable'
         
+        size = await self._measure(os.path.realpath(latest))
+        repositories = os.path.join(dest, 'repositories')
+        
+        # deduplicated handlers keep their data there, for all versions together, so it is shown on its own
+        if os.path.isdir(repositories):
+            size += f' + repository {await self._measure(repositories)}'
+        
+        return size
+    
+    async def _measure(self, path: str) -> str:
         try:
-            output = await CmdExec.exec(['du', '-sh', os.path.realpath(latest)])
+            output = await CmdExec.exec(['du', '-sh', path])
         except Exception as e:
-            self._logger.warning(f'Failed to measure "{latest}": {e}')
+            self._logger.warning(f'Failed to measure "{path}": {e}')
             return 'unavailable'
         
         return output.split()[0]

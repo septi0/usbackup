@@ -2,7 +2,7 @@
 
 UsBackup is a backup tool that runs on a backup server and pulls backups of your servers and devices to it: files, ZFS datasets, Proxmox VMs, database dumps, and the configs of OpenWrt, TrueNAS, Home Assistant and UniFi. It connects over SSH, or over the device's own protocol for UniFi controllers and FTP servers. Nothing is installed on the hosts it backs up.
 
-Every run creates a new version. Unchanged files are hard-linked to the previous version. A retention policy removes old versions, and the latest one can be replicated to another disk, a remote server or cloud storage. A deduplicated storage stores unchanged data only once and is encrypted as well.
+Every run creates a new version. With `format: incremental` (the default for files and FTP), unchanged files are hard-linked to the previous version. A retention policy removes old versions, and the latest one can be replicated to another disk, a remote server or cloud storage. A deduplicated storage stores unchanged data only once and is encrypted as well.
 
 ## Features
 
@@ -18,7 +18,7 @@ Every run creates a new version. Unchanged files are hard-linked to the previous
 
 ## Requirements
 
-On the backup server: Python 3.10 or newer, `ssh` and `rsync`, and `restic` 0.17 or newer for deduplicated storages.
+On the backup server: Python 3.10 or newer, `ssh` and `rsync`, and `restic` 0.17 or newer for deduplicated storages and handlers (0.20 or newer recommended, older versions can hang when the storage is full).
 On Debian or Ubuntu: `apt install python3-venv openssh-client rsync`, plus `restic` and `fuse3` for deduplicated storages.
 
 On the hosts: SSH and what the handler uses: `rsync` for files, `zfs` for datasets, `vzdump` on Proxmox.
@@ -29,11 +29,11 @@ On the hosts: SSH and what the handler uses: `rsync` for files, `zfs` for datase
 
 ```
 python3 -m venv /opt/usbackup
-/opt/usbackup/bin/pip install git+https://github.com/septi0/usbackup.git@v4.1.0
+/opt/usbackup/bin/pip install git+https://github.com/septi0/usbackup.git@v4.2.0
 ln -s /opt/usbackup/bin/usbackup /usr/local/bin/usbackup
 ```
 
-Or with pipx: `pipx install --global git+https://github.com/septi0/usbackup.git@v4.1.0`.
+Or with pipx: `pipx install --global git+https://github.com/septi0/usbackup.git@v4.2.0`.
 
 ## Quick start
 
@@ -80,7 +80,7 @@ Or with pipx: `pipx install --global git+https://github.com/septi0/usbackup.git@
 
 The config has four parts:
 
-- `sources`: the hosts to back up, and what to back up on each (the handlers)
+- `sources`: the hosts to back up, and what to back up on each (the handlers, each at most once per source)
 - `storages`: where versions are kept
 - `jobs`: which sources go to which storage, when, and how many versions to keep
 - `notifiers`: where reports are sent after a job
@@ -141,6 +141,8 @@ storages:
 
 Use it as the `dest` of a replication job. The `path` is a local folder, `ssh://user@host/path`, `sftp://user@host/path` (for example a Hetzner Storage Box) or `s3://...`. Create the folder or bucket once. Keep a copy of `encryption_password` outside the backup server. Deduplicated storages need UsBackup to run as root.
 
+A `proxmox_vms` handler can store its dumps deduplicated too, with `format: deduplicated` (experimental). The rest of the version stays plain, and replicas copy both. See `config.sample.yml`.
+
 ### Clean up old versions
 
 Retention runs after every job. To apply it now, or to see what it would remove:
@@ -177,16 +179,16 @@ usbackup mount --source web1 --version 2026-11-27 --mountpoint /root/browse
 
 - `--storage` and `--handler` can be left out when there's only one, otherwise the command lists them.
 - `--version` is `latest` (the default), a date (`2026-11-27`) or a version name from `usbackup versions`.
-- `restore` copies into an empty or new local folder, and `--path` restores only part of it. `mount` shows the version read-only until Ctrl-C.
+- `restore` copies into an empty or new local folder, and `--path` restores only part of it. `mount` shows the version read-only until Ctrl-C, except VM dumps with `format: deduplicated`, which are restored instead.
 
 What a restore gives back:
 
 | Handler | Restored |
 |---|---|
 | `files` | the files under their full path, for example `etc/nginx/` |
-| `files` (archive mode) | `archive.tar.gz` |
+| `files` (`format: archive`) | `archive.tar.gz` |
 | `zfs_datasets` | one stream per dataset, for example `rpool_data.zfs` |
-| `proxmox_vms` | one dump per VM, for example `vzdump-qemu-100.vma.zst` |
+| `proxmox_vms` | one dump per VM, for example `vzdump-qemu-100.vma.zst` (`format: deduplicated`: `vzdump-qemu-100.vma`) |
 | `command` | the command's output, for example `all.sql.zst` |
 | `homeassistant` | `archive.tar`, a Home Assistant backup |
 | `openwrt` | `archive.tar.gz`, as made by `sysupgrade -b` |

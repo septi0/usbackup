@@ -1,12 +1,12 @@
 import logging
 import datetime
-from usbackup.libraries.fs import Fs
 from usbackup.libraries.cleanup_queue import CleanupQueue
 from usbackup.models.retention_policy import RetentionPolicyModel
 from usbackup.models.result import ResultModel
-from usbackup.models.path import PathModel
+from usbackup.models.version import BackupVersionModel
 from usbackup.services.runner import Runner
 from usbackup.services.context import ContextService
+from usbackup.services.source_host import SourceHost
 from usbackup.exceptions import UsBackupRuntimeError
 from usbackup.handlers import handler_factory
 
@@ -34,14 +34,12 @@ class BackupRunner(Runner):
             await self._release_lock()
             raise
         
-        dest = version.path
-        dest_link = latest_version.path if latest_version else None
         error = None
 
         self._track_inconsistent_version(version)
 
         try:
-            await self._run_backup_handlers(dest, dest_link)
+            await self._run_backup_handlers(version, latest_version)
             self._untrack_inconsistent_version()
         except Exception as e:
             self._logger.exception(e)
@@ -63,6 +61,13 @@ class BackupRunner(Runner):
                 self._logger.exception(f'Failed to apply retention policy. {e}')
                 error = e
 
+        if not error:
+            try:
+                await self._context.maintain()
+            except Exception as e:
+                self._logger.exception(f'Failed to maintain the destination. {e}')
+                error = e
+
         await self._release_lock()
 
         finish_time = datetime.datetime.now()
@@ -74,23 +79,17 @@ class BackupRunner(Runner):
         
         return ResultModel(self._context, error=error, elapsed=elapsed)
     
-    async def _run_backup_handlers(self, dest: PathModel, dest_link: PathModel | None = None) -> None:
+    async def _run_backup_handlers(self, version: BackupVersionModel, previous: BackupVersionModel | None) -> None:
+        # handlers work on the source host through it and write only through their writer
+        host = SourceHost(self._context.host, cleanup=self._cleanup)
+
         for handler_model in self._context.handlers:
             handler_logger = self._logger.getChild(handler_model.handler)
-            
-            handler = handler_factory('backup', handler_model.handler, handler_model, self._context.host, cleanup=self._cleanup, logger=handler_logger)
-           
-            handler_dest = dest.join(handler.handler)
-            handler_dest_link = None
-            
-            if dest_link:
-                self._logger.info(f'Using "{dest_link}" as dest link for "{handler.handler}" handler')
-                handler_dest_link = dest_link.join(handler.handler)
-                
-            if not await Fs.exists(handler_dest, 'd'):
-                self._logger.info(f'Creating handler directory "{handler_dest}"')
-                await Fs.mkdir(handler_dest)
+            writer = self._context.writer(version, handler_model, previous, logger=handler_logger)
+            await writer.prepare()
+
+            handler = handler_factory('backup', handler_model.handler, handler_model, host, logger=handler_logger, writer=writer)
             
             self._logger.info(f'Performing backup via "{handler.handler}" handler')
-            await handler.backup(handler_dest, handler_dest_link)
+            await handler.backup()
 

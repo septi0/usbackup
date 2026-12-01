@@ -1,19 +1,17 @@
 import os
-import datetime
+import time
 from typing import Literal
 from pydantic import Field, field_validator, model_validator
-from usbackup.libraries.cmd_exec import CmdExec, CmdExecProcessError
-from usbackup.libraries.fs_transfer import FsTransfer
-from usbackup.models.path import PathModel
-from usbackup.models.host import HostModel
-from usbackup.handlers.backup import HandlerBaseModel, BackupHandler, BackupHandlerError
+from usbackup.libraries.cmd_exec import CmdExecProcessError
+from usbackup.handlers.backup import HandlerBaseModel, BackupHandler
 
 class FilesHandlerModel(HandlerBaseModel):
     handler: str = 'files'
     limit: list[str] = Field([], validate_default=True)
     exclude: list[str] = []
     bwlimit: int | None = None
-    mode: Literal['incremental', 'archive', 'full'] = 'incremental'
+    format: Literal['incremental', 'archive', 'full'] = 'incremental'
+    renamed = {'mode': 'format'}
 
     @field_validator('limit', mode='after')
     @classmethod
@@ -33,8 +31,8 @@ class FilesHandlerModel(HandlerBaseModel):
     @classmethod
     def validate_after(cls, values):
         # the archive is a tar stream, which nothing slows down
-        if values.mode == 'archive' and values.bwlimit:
-            raise ValueError('"bwlimit" only applies to the incremental and full modes')
+        if values.format == 'archive' and values.bwlimit:
+            raise ValueError('"bwlimit" only applies to the incremental and full formats')
         
         return values
 
@@ -45,63 +43,39 @@ class FilesHandler(BackupHandler):
     def __init__(self, model: FilesHandlerModel, *args, **kwargs) -> None:
         super().__init__(model, *args, **kwargs)
         
-        self._src_paths: list[PathModel] = self._gen_backup_src(model.limit, self._host)
+        self._src_paths: list[str] = self._gen_backup_src(model.limit)
         self._exclude: list[str] = model.exclude
         self._bwlimit: int | None = model.bwlimit
-        self._mode: str = model.mode
+        self._format: str = model.format
 
-    async def backup(self, dest: PathModel, dest_link: PathModel | None = None) -> None:
-        if self._mode == 'incremental':
-            self._logger.info('Using incremental backup mode')
+    async def backup(self) -> None:
+        self._logger.info(f'Using {self._format} backup format')
 
-            await self._backup_rsync(dest, dest_link)
-        elif self._mode == 'full':
-            self._logger.info(f'Using full backup mode')
-
-            await self._backup_rsync(dest, None)
-        elif self._mode == 'archive':
-            self._logger.info(f'Using archive backup mode')
-            
-            await self._backup_tar(dest)
+        if self._format == 'archive':
+            await self._backup_tar()
         else:
-            raise BackupHandlerError('Invalid backup mode', 1030)
+            await self._backup_rsync(incremental=self._format == 'incremental')
     
-    def _gen_backup_src(self, limit: list, host: HostModel) -> list[PathModel]:
-        src_paths = []
-
-        for src in limit:
-            # make sure paths end with a slash
-            if not src.endswith('/'):
-                src += '/'
-
-            src_paths.append(PathModel(path=src, host=host))
-
-        return src_paths
+    def _gen_backup_src(self, limit: list) -> list[str]:
+        # a trailing slash copies a folder's contents
+        return [src.rstrip('/') + '/' for src in limit]
     
-    async def _backup_rsync(self, dest: PathModel, dest_link: PathModel | None = None) -> None:
+    async def _backup_rsync(self, *, incremental: bool) -> None:
         for src in self._src_paths:
-            self._logger.info(f'Copying "{src}" to "{dest.path}"')
-            start_time = datetime.datetime.now()
+            self._logger.info(f'Copying "{src}" from "{self._host}"')
+            start = time.monotonic()
 
-            stats, warning = await FsTransfer.copy_tree(src, dest, relative=True, exclude=self._exclude, link_dest=dest_link, bwlimit=self._bwlimit, live_source=True)
+            stats, warning = await self._writer.copy_tree(src, relative=True, exclude=self._exclude, bwlimit=self._bwlimit, live_source=True, incremental=incremental)
 
             if warning:
                 self._logger.warning(f'Some files vanished during the backup: {warning.splitlines()[0]}')
 
             self._logger.debug(stats)
-            
-            end_time = datetime.datetime.now()
-            elapsed_time = end_time - start_time
-            elapsed_time_s = elapsed_time.total_seconds()
-            
-            self._logger.info(f'Finished copying "{src}" in {elapsed_time_s:.2f} seconds')
+            self._logger.info(f'Finished copying "{src}" in {time.monotonic() - start:.2f} seconds')
     
-    async def _backup_tar(self, dest: PathModel) -> None:
-        sources = []
-
+    async def _backup_tar(self) -> None:
         # relative to / so tar has no leading slash to strip and warn about, which would hide the real error
-        for src in self._src_paths:
-            sources.append(src.path.lstrip('/') or '.')
+        sources = [src.lstrip('/') or '.' for src in self._src_paths]
         
         # tar never matches a trailing slash, and busybox tar matches names without the leading one
         options = [f'--exclude={exclude.strip("/")}' for exclude in self._exclude]
@@ -115,17 +89,17 @@ class FilesHandler(BackupHandler):
         else:
             self._logger.info('tar on the host is not GNU tar, sparse files, ACLs and xattrs are not kept')
         
-        self._logger.info(f'Streaming archive from "{self._host}" to "{dest.path}"')
+        self._logger.info(f'Streaming archive from "{self._host}"')
         
         # gnu tar exits with 1 when a file changed while it was read (e.g. an active log), which is still archived; other tars use 1 for real errors
-        warning = await FsTransfer.stream(['tar', *options, '-C', '/', '-czf', '-', *sources], self._host, dest.join('archive.tar.gz'), ok_codes=(1,) if gnu_tar else ())
+        warning = await self._writer.stream(['tar', *options, '-C', '/', '-czf', '-', *sources], 'archive.tar.gz', ok_codes=(1,) if gnu_tar else ())
         
         if warning:
             self._logger.warning(f'Some files changed while they were archived: {warning.splitlines()[0]}')
     
     async def _has_gnu_tar(self) -> bool:
         try:
-            version = await CmdExec.exec(['tar', '--version'], host=self._host)
+            version = await self._host.exec(['tar', '--version'])
         except CmdExecProcessError:
             return False
         

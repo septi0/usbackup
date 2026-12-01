@@ -8,11 +8,15 @@ from usbackup.libraries.cmd_exec import CmdExec
 from usbackup.libraries.cleanup_queue import CleanupQueue
 from usbackup.libraries.fs import Fs
 from usbackup.libraries.fs_transfer import FsTransfer
+from usbackup.libraries.snapshot_repository import RepositoryLockedError
 from usbackup.models.source import SourceModel
 from usbackup.models.storage import StorageModel
 from usbackup.models.version import BackupVersionModel
 from usbackup.models.path import PathModel
+from usbackup.models.handler_base import HandlerBaseModel
 from usbackup.services.context import ContextService
+from usbackup.services.handler_snapshots import HandlerSnapshots
+from usbackup.services.version_writer import VersionWriter, PlainVersionWriter, DeduplicatedVersionWriter
 from usbackup.exceptions import UsBackupRuntimeError
 
 __all__ = ['PlainContextService']
@@ -26,6 +30,8 @@ class PlainContextService(ContextService):
 
         # versions are renamed with this prefix before removal, so an interrupted removal never looks like a version
         self._removed_version_prefix: str = 'deleting-'
+        # plain versions are unencrypted, so the repository of the deduplicated handlers next to them has no password either
+        self._snapshots: HandlerSnapshots = HandlerSnapshots(self._destination, None, source.name, logger=logger)
 
     async def get_completed_version(self) -> BackupVersionModel | None:
         await self._ensure_versions_cache()
@@ -42,17 +48,28 @@ class PlainContextService(ContextService):
         return [version for version in await self.get_versions() if not completed or version.date > completed.date]
 
     async def get_handlers(self, version: BackupVersionModel) -> list[str]:
-        return await Fs.ls(version.path)
+        return list(dict.fromkeys([*await Fs.ls(version.path), *await self._snapshots.handlers(version)]))
 
     async def version_contains(self, version: BackupVersionModel, path: str) -> bool:
+        handler, _, rest = path.partition('/')
+
+        if handler in await self._snapshots.handlers(version):
+            return await self._snapshots.contains(version, handler, rest)
+
         return await Fs.exists(version.path.join(path))
 
     async def restore(self, version: BackupVersionModel, handler: str, path: str, target: str) -> None:
+        if handler in await self._snapshots.handlers(version):
+            return await self._snapshots.restore(version, handler, path, target)
+
         # the ./ marks where the kept part of the path starts, so path lands in target as it is inside the handler folder
         src = version.path.join(os.path.join(handler, '.', path))
         await FsTransfer.copy_tree(src, PathModel.model_validate(target), relative=True)
 
     async def mount(self, version: BackupVersionModel, handler: str, mountpoint: str, cleanup: CleanupQueue) -> asyncio.Future:
+        if handler in await self._snapshots.handlers(version):
+            await self._snapshots.mount(handler)
+
         if not self._storage_path.is_local:
             return await self._mount_remote(version.path.join(handler), mountpoint, cleanup)
 
@@ -102,7 +119,20 @@ class PlainContextService(ContextService):
 
         return version_model
 
-    async def write_version(self, version: BackupVersionModel, src: PathModel, previous: BackupVersionModel | None, *, bwlimit: int | None = None) -> None:
+    def writer(self, version: BackupVersionModel, handler: HandlerBaseModel, previous: BackupVersionModel | None, *, logger: logging.Logger) -> VersionWriter:
+        """
+        The writer of the handler's part of version, in the handler's format, with previous for its unchanged data.
+        """
+        if handler.deduplicated:
+            return DeduplicatedVersionWriter(self._snapshots, version, self._host, handler.handler, logger=logger)
+
+        return PlainVersionWriter(version.path.join(handler.handler), previous.path.join(handler.handler) if previous else None, self._host, handler.handler, logger=logger)
+
+    async def write_version(self, version: BackupVersionModel, src: PathModel, previous: BackupVersionModel | None, *, bwlimit: int | None = None, snapshots: HandlerSnapshots | None = None) -> None:
+        # the handler snapshots first, a failed version is removed with all of its parts
+        if snapshots:
+            await self._snapshots.copy(snapshots, version)
+
         if previous:
             self._logger.info(f'Using "{previous.path}" as link-dest for replication')
 
@@ -117,6 +147,13 @@ class PlainContextService(ContextService):
 
     async def remove_version(self, version: BackupVersionModel) -> None:
         await self._ensure_versions_cache()
+
+        try:
+            await self._snapshots.remove(await self._snapshots.snapshots(version))
+        except RepositoryLockedError as e:
+            # a restore reads the repository, the whole version stays until the next run instead of losing a part
+            self._logger.warning(f'Repository is locked, version "{version}" is kept until the next run. {e}')
+            return
 
         if not await Fs.exists(version.path, 'd'):
             self._logger.warning(f'Version "{version}" does not exist')
@@ -139,6 +176,11 @@ class PlainContextService(ContextService):
 
             self._logger.warning(f'Purging interrupted version removal "{entry}"')
             await Fs.rm(self._destination.join(entry))
+
+        await self._snapshots.remove_orphans(await self.get_versions())
+
+    async def maintain(self) -> None:
+        await self._snapshots.maintain()
 
     async def mark_complete(self) -> None:
         latest_version = await self.get_latest_version()

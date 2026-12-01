@@ -10,7 +10,7 @@ backends: dict[str, list[type[SnapshotRepository]]] = {
     'deduplicated': [Restic],
 }
 
-async def open_repository(format: str, container: PathModel, password: str, source: str) -> tuple[SnapshotRepository, bool]:
+async def open_repository(format: str, container: PathModel, password: str | None, source: str) -> tuple[SnapshotRepository, bool]:
     """
     The repository of source in container/repositories/, of the first backend that finds its own there, otherwise of the default backend.
     Returns it and whether it exists, a source stays on the backend it started with.

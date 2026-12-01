@@ -1,5 +1,5 @@
+import asyncio
 import aiohttp
-from usbackup.models.path import PathModel
 from usbackup.handlers.backup import HandlerBaseModel, BackupHandler, BackupHandlerError
 
 class UnifiHandlerModel(HandlerBaseModel):
@@ -20,7 +20,17 @@ class UnifiHandler(BackupHandler):
         self._password: str | None = model.password
         self._verify_tls: bool = model.verify_tls
 
-    async def backup(self, dest: PathModel, dest_link: PathModel | None = None) -> None:
+    async def backup(self) -> None:
+        # an unreachable controller is logged in one line, like an unreachable host
+        try:
+            await self._backup()
+        except aiohttp.ClientError as e:
+            raise BackupHandlerError(f'Request to Unifi controller at "{self._server}" failed: {e}')
+        except asyncio.TimeoutError:
+            # aiohttp's timeouts carry no message
+            raise BackupHandlerError(f'Unifi controller at "{self._server}" did not respond in time')
+    
+    async def _backup(self) -> None:
         self._logger.debug(f'Creating session for Unifi controller at "{self._server}"')
         
         async with aiohttp.ClientSession(cookie_jar=aiohttp.CookieJar(unsafe=True)) as session:
@@ -31,7 +41,7 @@ class UnifiHandler(BackupHandler):
             
             async with session.post(login_url, json=login_data, ssl=self._verify_tls) as resp:
                 if resp.status != 200:
-                    raise BackupHandlerError(f'Failed to authenticate to Unifi controller: {resp.status}', 1001)
+                    raise BackupHandlerError(f'Failed to authenticate to Unifi controller: {resp.status}')
 
                 self._logger.info('Authentication successful')
                 
@@ -39,7 +49,7 @@ class UnifiHandler(BackupHandler):
                 csrf_token = resp.headers.get('X-Csrf-Token')
 
                 if not csrf_token:
-                    raise BackupHandlerError('CSRF token not found in response headers', 1003)
+                    raise BackupHandlerError('CSRF token not found in response headers')
                 
                 # get cookies from set-cookie headers
                 cookie = resp.headers.get('Set-Cookie', '').split(';')[0].strip()
@@ -55,12 +65,9 @@ class UnifiHandler(BackupHandler):
             # get backup file
             async with session.get(backup_url, headers=backup_headers, ssl=self._verify_tls) as resp:
                 if resp.status != 200:
-                    raise BackupHandlerError(f'Failed to download backup: {resp.status}', 1002)
+                    raise BackupHandlerError(f'Failed to download backup: {resp.status}')
 
                 self._logger.info('Backup download successful')
                 
-                # save backup file
-                with open(dest.join('unifi_backup.unifi').path, 'wb') as f:
-                    content = await resp.read()
-                    f.write(content)
-                    self._logger.info(f'Backup saved to "{dest.path}"')
+                await self._writer.write('unifi_backup.unifi', await resp.read())
+                self._logger.info('Backup saved')

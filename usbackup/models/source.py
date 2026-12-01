@@ -43,9 +43,12 @@ class SourceModel(BaseModel):
             except ImportError as e:
                 raise ValueError(f'Inexistent handler "{handler["handler"]}"')
         
-        for name in dict.fromkeys(handler.handler for handler in parsed_values):
-            siblings = [handler for handler in parsed_values if handler.handler == name]
-            siblings[0].validate_siblings(siblings)
+        # each handler type has one folder of the version, two of a kind would write into it together
+        names = [handler.handler for handler in parsed_values]
+        repeated = sorted({name for name in names if names.count(name) > 1})
+        
+        if repeated:
+            raise ValueError(f'Handlers used more than once: {", ".join(repeated)}. A source takes each handler once, use a second source for the same host')
         
         return parsed_values
     

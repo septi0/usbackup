@@ -15,11 +15,12 @@ sources:
     # a password works, but it's stored in plain text.
     # auth_secret: ${HOST1_PASSWORD}
 
+    # Each handler at most once per source.
     handlers:
-    # Files and folders. Modes: incremental (default, unchanged files are
+    # Files and folders. Formats: incremental (default, unchanged files are
     # hard-linked to the previous version), full, archive (one tar.gz).
     - handler: files
-      mode: incremental
+      format: incremental
       # Absolute paths to back up (required). For a whole system use [/]
       # and exclude /proc, /sys, /dev and /run.
       limit: [/etc, /home, /root]
@@ -47,10 +48,17 @@ sources:
     - handler: proxmox_vms
       # snapshot (default), suspend or stop
       mode: snapshot
-      # zstd (default), gzip, lzo or none
+      # How versions are stored: full (default, one dump file per VM in each
+      # version) or deduplicated (unchanged data is stored once, experimental).
+      format: full
+      # zstd (default), gzip, lzo or none. Not with format: deduplicated.
       compress: zstd
       # zstd threads, 0 = half of the host's cores (default)
       zstd_threads: 0
+      # Proxmox storage for vzdump's fleecing image (optional): writes of the
+      # VM wait less during the backup. Recommended with format: deduplicated,
+      # busy VMs deduplicate poorly without it. Needs Proxmox VE 8.2 or newer.
+      fleecing: local-zfs
       limit: [100, 101]
       exclude: [102]
       bwlimit:
@@ -63,15 +71,17 @@ sources:
       # Set to false for a self-signed certificate (the UniFi OS default). Default: true
       verify_tls: true
 
-    # The output of a command, e.g. a database dump. Can be used several times
-    # per source. Keep passwords out of the command, use the tool's own config
-    # (~/.pgpass, ~/.my.cnf) instead.
+    # The output of commands, e.g. database dumps. Keep passwords out of the
+    # commands, use the tool's own config (~/.pgpass, ~/.my.cnf) instead.
     - handler: command
-      cmd: pg_dumpall -U postgres
-      # File name in the version's "command" folder, unique per source.
-      file: all.sql
-      # Compressed on the backup server: zstd, gzip or none (default).
-      compress: zstd
+      commands:
+        - cmd: pg_dumpall -U postgres
+          # File name in the version's "command" folder, unique in the list.
+          file: all.sql
+          # Compressed on the backup server: zstd, gzip or none (default).
+          compress: zstd
+        - cmd: mysqldump --all-databases
+          file: mysql.sql
 
     # Files from an FTP or FTPS server.
     - handler: ftp
@@ -83,7 +93,7 @@ sources:
       limit: [/data, /config]
       exclude: [/data/tmp]
       # incremental (default) or full
-      mode: incremental
+      format: incremental
       # FTPS (false for plain FTP). tls_mode: implicit (TLS from the start, port 990)
       # or explicit (AUTH TLS, port 21), only with tls: true.
       tls: true

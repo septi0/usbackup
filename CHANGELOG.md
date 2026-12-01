@@ -2,6 +2,32 @@
 
 User-visible changes per release. Read the "Upgrading" notes before updating a running setup.
 
+## 4.2.0
+
+Upgrading:
+
+- `mode` on `files` and `ftp` handlers is renamed to `format`, with the same values. `configtest` names the option to change. `mode` on `proxmox_vms` (vzdump's `snapshot`, `suspend` or `stop`) stays.
+- A source takes each handler once. A repeated handler fails `configtest`: move it to a second source for the same host. Two handlers of one kind wrote into the same folder of the version, so their files could overwrite each other, and a `proxmox_vms` pair with different formats restored only part of the VMs.
+- `command` handlers list their commands under `commands`, each with its own `cmd`, `file` and `compress`. Several `command` handlers of a source become one, for example `commands: [{cmd: pg_dumpall, file: all.sql}, {cmd: mysqldump --all-databases, file: my.sql}]`.
+- restic 0.20 or newer is recommended. Older versions can hang instead of failing when the storage runs full during a backup, also on deduplicated replicas since 4.0. 0.17 still works, with a warning.
+- Backup handlers written outside UsBackup need a change: `backup()` takes no arguments, commands on the host go through `self._host.exec()` and `self._host.cleanup()`, and all data through `self._writer` (`stream`, `copy_file`, `copy_tree`, `write`, `unchanged`). `BackupHandlerError` and `NotificationHandlerError` take only a message. See "Handlers are plugins" in CONTRIBUTING.md.
+
+Added:
+
+- `proxmox_vms` handlers can store their dumps deduplicated with `format: deduplicated` (experimental). Unchanged VM data is stored once instead of a full dump per version. The dumps go uncompressed into a repository per source next to the plain versions, and `restore` gives back each original `.vma`. Replication copies them to plain and deduplicated replicas. `mount` isn't available for them. Needs `restic` on the backup server.
+- `fleecing` on `proxmox_vms` handlers: a Proxmox storage for vzdump's fleecing image, so writes of the VM wait less during the backup. Recommended with `format: deduplicated`. Needs Proxmox VE 8.2 or newer.
+
+Changed:
+
+- `command` handlers no longer hard-link an output identical to the previous version's: each version has its own copy. Hard links only happen where the handler offers them as a `format` (`files`, `ftp`).
+- Expected handler failures (a wrong UniFi password, an unreachable UniFi controller or FTP server, a refused FTP login, a refused file name, a dump that doesn't match its format) are logged in one line, like host failures. The traceback shows at `--log-level DEBUG`.
+- A `limit` entry of `zfs_datasets`, `proxmox_vms` or `ftp` that isn't found on the host is logged as a warning, e.g. a deleted VM. The rest is backed up as before.
+- `stats --size` shows the repository of deduplicated handlers next to the version folder, e.g. `4.0K + repository 21G`. It holds all versions together.
+
+Fixed:
+
+- `compress: none` on `proxmox_vms` handlers failed, vzdump expects `0`.
+
 ## 4.1.0
 
 Upgrading:

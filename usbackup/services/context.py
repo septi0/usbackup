@@ -12,6 +12,7 @@ from usbackup.models.host import HostModel
 from usbackup.models.handler_base import HandlerBaseModel
 from usbackup.models.version import BackupVersionModel
 from usbackup.models.path import PathModel
+from usbackup.services.handler_snapshots import HandlerSnapshots
 from usbackup.exceptions import UsBackupRuntimeError
 
 __all__ = ['ContextService']
@@ -52,6 +53,11 @@ class ContextService(ABC):
     @property
     def destination(self) -> PathModel:
         return self._destination
+
+    @property
+    def handler_snapshots(self) -> HandlerSnapshots:
+        # set by each format's context
+        return self._snapshots
 
     async def get_versions(self) -> list[BackupVersionModel]:
         await self._ensure_versions_cache()
@@ -179,9 +185,10 @@ class ContextService(ABC):
         pass
 
     @abstractmethod
-    async def write_version(self, version: BackupVersionModel, src: PathModel, previous: BackupVersionModel | None, *, bwlimit: int | None = None) -> None:
+    async def write_version(self, version: BackupVersionModel, src: PathModel, previous: BackupVersionModel | None, *, bwlimit: int | None = None, snapshots: HandlerSnapshots | None = None) -> None:
         """
-        Write a copy of the local version folder src as version, sharing unchanged data with previous where the format can.
+        Write a copy of the local version folder src as version, sharing unchanged data with previous where the format can,
+        with the version's handler snapshots from snapshots.
         """
 
     @abstractmethod

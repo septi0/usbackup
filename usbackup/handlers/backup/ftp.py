@@ -1,14 +1,13 @@
 import os
 import ssl
-import posixpath
 import asyncio
 import datetime
+import contextlib
 import aioftp
-from typing import Literal
+from typing import Literal, AsyncIterator
 from pydantic import field_validator, model_validator
-from aioftp.client import ListInfo, DataConnectionThrottleStreamIO
+from aioftp.client import DataConnectionThrottleStreamIO
 from aioftp.common import SSLSessionBoundContext, async_enterable
-from usbackup.models.path import PathModel
 from usbackup.handlers.backup import HandlerBaseModel, BackupHandler, BackupHandlerError
 
 
@@ -18,11 +17,12 @@ class FtpHandlerModel(HandlerBaseModel):
     exclude: list[str] = []
     tls: bool = False
     tls_mode: Literal['implicit', 'explicit'] = 'implicit'
-    mode: Literal['incremental', 'full'] = 'incremental'
+    format: Literal['incremental', 'full'] = 'incremental'
     server: str
     user: str | None = None
     password: str | None = None
     verify_tls: bool = True
+    renamed = {'mode': 'format'}
 
     @field_validator('limit', mode='after')
     @classmethod
@@ -104,7 +104,7 @@ class FtpHandler(BackupHandler):
         self._exclude: list[str] = model.exclude
         self._tls: bool = model.tls
         self._tls_mode: str = model.tls_mode
-        self._mode: str = model.mode
+        self._format: str = model.format
         host, separator, port = model.server.rpartition(':')
         self._server: str = host if separator else model.server
         self._port: int | None = int(port) if separator else None
@@ -112,107 +112,114 @@ class FtpHandler(BackupHandler):
         self._password: str | None = model.password
         self._verify_tls: bool = model.verify_tls
 
-    async def backup(self, dest: PathModel, dest_link: PathModel | None = None) -> None:
+    async def backup(self) -> None:
         host = self._server
         # implicit tls starts encrypted on 990, explicit upgrades with AUTH TLS on 21
         explicit = self._tls and self._tls_mode == 'explicit'
         port = self._port or (990 if self._tls and not explicit else 21)
-        user = self._user or 'anonymous'
-        password = self._password or ''
-        ssl_context = None
-
-        if self._tls:
-            ssl_context = ssl.create_default_context()
-
-            # for self-signed certificates, which are common on NAS and routers
-            if not self._verify_tls:
-                ssl_context.check_hostname = False
-                ssl_context.verify_mode = ssl.CERT_NONE
 
         self._logger.info(f'Connecting to FTP{f"S ({self._tls_mode})" if self._tls else ""} server "{host}:{port}"')
+        self._logger.info(f'Using {self._format} backup format')
 
-        if self._mode == 'incremental':
-            self._logger.info('Using incremental backup mode')
-        else:
-            self._logger.info('Using full backup mode')
+        client = FtpsClient if self._tls else aioftp.Client
+        options = {'port': port, 'user': self._user or 'anonymous', 'password': self._password or '', 'upgrade_to_tls': explicit, **self._client_options(explicit)}
 
+        try:
+            async with contextlib.AsyncExitStack() as stack:
+                # one connection lists while the other downloads
+                list_client = await self._connect(stack, client, host, port, options)
+                download_client = await self._connect(stack, client, host, port, options)
+
+                for src_path in self._src_paths:
+                    self._logger.info(f'Downloading "{src_path}" from "{host}"')
+                    await self._download_path(list_client, download_client, src_path)
+        except asyncio.TimeoutError:
+            # aioftp's timeouts carry no message
+            raise BackupHandlerError(f'FTP server "{host}:{port}" did not respond in time')
+
+    async def _connect(self, stack: contextlib.AsyncExitStack, client: type[aioftp.Client], host: str, port: int, options: dict) -> aioftp.Client:
+        # a server that can't be reached or refuses the login is logged in one line, like an unreachable host
+        try:
+            return await stack.enter_async_context(client.context(host, **options))
+        except asyncio.TimeoutError:
+            raise
+        except aioftp.StatusCodeError as e:
+            response = ' '.join(line.strip() for line in (e.info if isinstance(e.info, list) else [e.info]))
+            raise BackupHandlerError(f'FTP login to "{host}:{port}" failed: {e.received_codes[-1]} {response}')
+        except OSError as e:
+            raise BackupHandlerError(f'Failed to connect to FTP server "{host}:{port}": {e.strerror or e}')
+
+    def _client_options(self, explicit: bool) -> dict:
         # an unresponsive server fails the backup like an unreachable ssh host, instead of hanging it
         options = {'connection_timeout': 30, 'socket_timeout': 60}
 
-        if self._tls:
-            options = {**options, 'ssl': None if explicit else ssl_context, 'explicit_tls_context': ssl_context}
+        if not self._tls:
+            return options
 
-        client = FtpsClient if self._tls else aioftp.Client
+        ssl_context = ssl.create_default_context()
 
-        try:
-            async with client.context(host, port=port, user=user, password=password, upgrade_to_tls=explicit, **options) as list_client:
-                async with client.context(host, port=port, user=user, password=password, upgrade_to_tls=explicit, **options) as download_client:
-                    for src_path in self._src_paths:
-                        self._logger.info(f'Downloading "{src_path}" from "{host}"')
-                        await self._download_path(list_client, download_client, src_path, dest, dest_link)
-        except asyncio.TimeoutError:
-            # aioftp's timeouts carry no message
-            raise BackupHandlerError(f'FTP server "{host}:{port}" did not respond in time', 1044)
+        # for self-signed certificates, which are common on NAS and routers
+        if not self._verify_tls:
+            ssl_context.check_hostname = False
+            ssl_context.verify_mode = ssl.CERT_NONE
 
-    async def _download_path(self, list_client: aioftp.Client, download_client: aioftp.Client, src_path: str, dest: PathModel, dest_link: PathModel | None = None) -> None:
+        return {**options, 'ssl': None if explicit else ssl_context, 'explicit_tls_context': ssl_context}
+
+    async def _download_path(self, list_client: aioftp.Client, download_client: aioftp.Client, src_path: str) -> None:
+        incremental = self._format == 'incremental'
+        listed = False
+
         try:
             async for remote_path, info in list_client.list(src_path, recursive=True):
+                listed = True
                 remote_path_str = str(remote_path)
 
                 if self._is_excluded(remote_path_str):
                     self._logger.debug(f'Skipping excluded path "{remote_path_str}"')
                     continue
 
-                if info['type'] == 'file':
-                    relative_path = posixpath.normpath(remote_path_str.lstrip('/'))
+                if info['type'] != 'file':
+                    continue
 
-                    # names come from the server, a malicious one could otherwise write anywhere on the backup server
-                    if posixpath.isabs(relative_path) or relative_path == '.' or relative_path.split('/')[0] == '..':
-                        raise BackupHandlerError(f'FTP server listed an unsafe path "{remote_path_str}", refusing to back it up', 1043)
+                # names come from the server, the writer refuses any that would leave the version
+                name = remote_path_str.lstrip('/')
+                size = int(info.get('size', -1))
+                remote_mtime = self._parse_mtime(info.get('modify', ''))
+                mtime = remote_mtime.timestamp() if remote_mtime else None
 
-                    local_path = dest.join(relative_path)
-                    local_dir = os.path.dirname(local_path.path)
+                if incremental and size >= 0 and mtime is not None and await self._writer.unchanged(name, size, mtime):
+                    self._logger.debug(f'Hard-linking "{remote_path_str}" from previous backup')
+                    continue
 
-                    os.makedirs(local_dir, exist_ok=True)
+                self._logger.debug(f'Downloading "{remote_path_str}"')
 
-                    if self._mode == 'incremental' and dest_link is not None:
-                        link_path = dest_link.join(relative_path)
-
-                        if self._can_hardlink(link_path.path, info):
-                            self._logger.debug(f'Hard-linking "{remote_path_str}" from previous backup')
-                            os.link(link_path.path, local_path.path)
-                            continue
-
-                    self._logger.debug(f'Downloading "{remote_path_str}"')
-
-                    await download_client.download(remote_path_str, local_path.path, write_into=True)
-                    self._stamp_mtime(local_path.path, info)
+                await self._writer.write(name, self._download(download_client, remote_path_str), mtime=mtime, incremental=incremental)
         except aioftp.StatusCodeError as e:
-            raise BackupHandlerError(f'Failed to download FTP path "{src_path}": {e}', 1040)
+            if not listed and await self._missing(list_client, src_path):
+                return
 
-    def _can_hardlink(self, local_path: str, info: ListInfo) -> bool:
-        if not os.path.isfile(local_path):
+            raise BackupHandlerError(f'Failed to download FTP path "{src_path}": {e}')
+
+        # a missing folder lists as empty on some servers and is refused by others
+        if not listed:
+            await self._missing(list_client, src_path)
+
+    async def _missing(self, client: aioftp.Client, src_path: str) -> bool:
+        # asked only when nothing was listed: the check lists the parent folder, which a server can refuse even for a folder it lists (the root always exists)
+        try:
+            if src_path == '/' or await client.exists(src_path):
+                return False
+        except aioftp.StatusCodeError:
             return False
 
-        remote_size = int(info.get('size', -1))
-        remote_mtime = self._parse_mtime(info.get('modify', ''))
+        self._logger.warning(f'limit names paths not found on "{self._server}": {src_path.rstrip("/")}')
 
-        if remote_size < 0 or remote_mtime is None:
-            return False
+        return True
 
-        stat = os.stat(local_path)
-
-        size_match = stat.st_size == remote_size
-        mtime_match = abs(stat.st_mtime - remote_mtime.timestamp()) <= 1
-
-        return size_match and mtime_match
-
-    def _stamp_mtime(self, local_path: str, info: ListInfo) -> None:
-        remote_mtime = self._parse_mtime(info.get('modify', ''))
-
-        if remote_mtime is not None:
-            mtime_ts = remote_mtime.timestamp()
-            os.utime(local_path, (mtime_ts, mtime_ts))
+    async def _download(self, client: aioftp.Client, path: str) -> AsyncIterator[bytes]:
+        async with client.download_stream(path) as stream:
+            async for block in stream.iter_by_block():
+                yield block
 
     def _parse_mtime(self, modify: str) -> datetime.datetime | None:
         for fmt in ('%Y%m%d%H%M%S', '%Y%m%d%H%M%S.%f'):
@@ -223,19 +230,8 @@ class FtpHandler(BackupHandler):
         return None
 
     def _gen_src_paths(self, limit: list[str]) -> list[str]:
-        src_paths = []
-
-        if limit:
-            for src in limit:
-                # make sure paths end with a slash
-                if not src.endswith('/'):
-                    src += '/'
-
-                src_paths.append(src)
-        else:
-            src_paths = ['/']
-
-        return src_paths
+        # everything when not limited, folders with a trailing slash
+        return [src.rstrip('/') + '/' for src in limit] or ['/']
 
     def _is_excluded(self, path: str) -> bool:
         for exclude in self._exclude:

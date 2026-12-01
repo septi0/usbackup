@@ -10,8 +10,10 @@ import subprocess
 from usbackup.libraries.cmd_exec import CmdExec, CmdExecProcessError
 from usbackup.libraries.cleanup_queue import CleanupQueue
 from usbackup.libraries.fs import Fs
+from usbackup.libraries.stream_transform import StreamTransform
 from usbackup.libraries.snapshot_repository import SnapshotRepository, SnapshotRepositoryError, RepositoryLockedError, Snapshot, BackupSummary
 from usbackup.models.path import PathModel
+from usbackup.models.host import HostModel
 
 __all__ = ['Restic']
 
@@ -21,6 +23,8 @@ class Restic(SnapshotRepository):
     needs_root: bool = True
     # the "repository does not exist" exit code (10) appeared in 0.17
     min_version: tuple[int, int] = (0, 17)
+    # older versions hang instead of exiting when saving fails, e.g. on a full storage
+    recommended_version: tuple[int, int] = (0, 20)
     _repository_missing: int = 10
     _repository_locked: int = 11
     # a backup that saved its snapshot without some of the source data
@@ -32,9 +36,9 @@ class Restic(SnapshotRepository):
         return ['restic', 'unshare', 'mount']
 
     @classmethod
-    def check_requirements(cls) -> None:
+    def check_requirements(cls) -> str | None:
         """
-        Fail if restic is missing or older than min_version.
+        Fail if restic is missing or older than min_version, warn if it's older than recommended_version.
         """
         if not shutil.which('restic'):
             raise SnapshotRepositoryError('restic is not installed')
@@ -45,8 +49,15 @@ class Restic(SnapshotRepository):
         if not match:
             raise SnapshotRepositoryError(f'Could not read the restic version from "{output.strip()}"')
 
-        if (int(match.group(1)), int(match.group(2))) < cls.min_version:
-            raise SnapshotRepositoryError(f'restic {match.group(1)}.{match.group(2)} is too old, at least {cls.min_version[0]}.{cls.min_version[1]} is needed')
+        version = (int(match.group(1)), int(match.group(2)))
+
+        if version < cls.min_version:
+            raise SnapshotRepositoryError(f'restic {version[0]}.{version[1]} is too old, at least {cls.min_version[0]}.{cls.min_version[1]} is needed')
+
+        if version < cls.recommended_version:
+            return f'restic {version[0]}.{version[1]} works, {cls.recommended_version[0]}.{cls.recommended_version[1]} or newer is recommended: older versions can hang when the storage is full'
+
+        return None
 
     async def exists(self) -> bool:
         try:
@@ -68,7 +79,7 @@ class Restic(SnapshotRepository):
         output = await self._exec(['snapshots', '--json', '--no-lock', '--tag', self._source])
 
         # local time like 2026-11-27T05:00:01.123+02:00, versions are named to the second
-        return [Snapshot(snapshot['id'], datetime.datetime.fromisoformat(snapshot['time'][:19])) for snapshot in json.loads(output or '[]')]
+        return [Snapshot(snapshot['id'], datetime.datetime.fromisoformat(snapshot['time'][:19]), tags=snapshot.get('tags'), paths=snapshot.get('paths')) for snapshot in json.loads(output or '[]')]
 
     async def backup(self, src: PathModel, date: datetime.datetime, *, bwlimit: int | None = None) -> BackupSummary:
         mount_point = self._snapshot_path()
@@ -87,13 +98,39 @@ class Restic(SnapshotRepository):
 
             raise self._error(e) from e
 
-        messages = [json.loads(line) for line in output.splitlines() if line.startswith('{')]
-        summary = next((message for message in messages if message.get('message_type') == 'summary'), None)
+        return self._summary(output)
 
-        if not summary:
-            raise SnapshotRepositoryError('restic did not report a snapshot')
+    async def backup_stream(self, cmd: list, host: HostModel, name: str, date: datetime.datetime, tags: list[str], transform: StreamTransform | None, *, ok_codes: tuple[int, ...] = ()) -> tuple[BackupSummary, str]:
+        backup = ['backup', '--json', '--stdin', '--stdin-filename', name, '--tag', self._source, *[option for tag in tags for option in ('--tag', tag)], '--time', date.strftime('%Y-%m-%d %H:%M:%S')]
 
-        return BackupSummary(summary.get('snapshot_id', ''), files_new=summary.get('files_new'), files_changed=summary.get('files_changed'), bytes_added=summary.get('data_added'))
+        # restic saves its input on end of file, so it's only closed once the whole stream arrived, otherwise restic is stopped and saves nothing
+        output, warning = await CmdExec.pipe_through(cmd, ['restic', *self._gen_options(), *backup], transform, src_host=host, dst_env=self._gen_env(), src_ok_codes=ok_codes)
+
+        return self._summary(output), warning
+
+    async def dump(self, snapshot_id: str, path: str, target: str, transform: StreamTransform | None) -> None:
+        try:
+            await CmdExec.stream_to_file(['restic', *self._gen_options(), 'dump', snapshot_id, path], target, transform, env=self._gen_env())
+        except CmdExecProcessError as e:
+            raise self._error(e) from e
+
+    async def copy(self, source: SnapshotRepository, snapshot_ids: list[str]) -> None:
+        if not isinstance(source, Restic) or not source.location.is_local:
+            raise SnapshotRepositoryError(f'Snapshots are only copied from a local {self.name} repository')
+
+        # the source's own key opens it, the copies are encrypted again with the key of this repository
+        env = {'RESTIC_FROM_REPOSITORY': source.location.path}
+
+        if source._password is None:
+            options = ['--from-insecure-no-password']
+        else:
+            options = []
+            env['RESTIC_FROM_PASSWORD'] = source._password
+
+        try:
+            await self._run(['copy', *options, *snapshot_ids], env=env)
+        except CmdExecProcessError as e:
+            raise self._error(e) from e
 
     async def ls(self, snapshot_id: str, path: str) -> list[str]:
         root = self._snapshot_path()
@@ -130,8 +167,8 @@ class Restic(SnapshotRepository):
 
         return os.path.join(repository_dir, 'ids', snapshot_id[:8], self._snapshot_path(path).lstrip('/')), mounted
 
-    async def forget(self, snapshot_id: str) -> None:
-        await self._exec_exclusive(['forget', snapshot_id])
+    async def forget(self, snapshot_ids: list[str]) -> None:
+        await self._exec_exclusive(['forget', *snapshot_ids])
 
     async def prune(self) -> None:
         await self._exec_exclusive(['prune'])
@@ -157,8 +194,8 @@ class Restic(SnapshotRepository):
         # a version is saved completely or not at all, the next run copies it again
         try:
             for snapshot in await self.snapshots():
-                if snapshot.date == date.replace(microsecond=0):
-                    await self.forget(snapshot.id)
+                if snapshot.date == date.replace(microsecond=0) and not snapshot.tag('handler'):
+                    await self.forget([snapshot.id])
         except SnapshotRepositoryError as e:
             raise SnapshotRepositoryError(f'{error}\nThe incomplete snapshot dated {date:%Y-%m-%d %H:%M:%S} could not be removed and counts as replicated until it is forgotten: {e}') from error
 
@@ -171,8 +208,17 @@ class Restic(SnapshotRepository):
 
             return await self._exec(args)
 
-    async def _run(self, args: list, *, prefix: list = []) -> str:
-        return await CmdExec.exec([*prefix, 'restic', *self._gen_options(), *args], env=self._gen_env())
+    async def _run(self, args: list, *, prefix: list = [], env: dict | None = None) -> str:
+        return await CmdExec.exec([*prefix, 'restic', *self._gen_options(), *args], env={**self._gen_env(), **(env or {})})
+
+    def _summary(self, output: str) -> BackupSummary:
+        messages = [json.loads(line) for line in output.splitlines() if line.startswith('{')]
+        summary = next((message for message in messages if message.get('message_type') == 'summary'), None)
+
+        if not summary:
+            raise SnapshotRepositoryError('restic did not report a snapshot')
+
+        return BackupSummary(summary.get('snapshot_id', ''), files_new=summary.get('files_new'), files_changed=summary.get('files_changed'), bytes_added=summary.get('data_added'))
 
     def _error(self, e: CmdExecProcessError) -> SnapshotRepositoryError:
         if e.code == self._repository_locked:
@@ -182,7 +228,8 @@ class Restic(SnapshotRepository):
 
     def _gen_options(self) -> list:
         host = self._location.host
-        options = []
+        # a repository without a password is only used next to unencrypted plain versions, see SnapshotRepository
+        options = ['--insecure-no-password'] if self._password is None else []
 
         if self._location.protocol in ('ssh', 'sftp'):
             # restic starts ssh itself, with our usual ssh options
@@ -200,7 +247,10 @@ class Restic(SnapshotRepository):
         os.makedirs(cache_dir, mode=0o700, exist_ok=True)
 
         # secrets go through the environment, never the command line
-        env = {**os.environ, 'RESTIC_REPOSITORY': self._gen_repository(), 'RESTIC_PASSWORD': self._password, 'RESTIC_CACHE_DIR': cache_dir}
+        env = {**os.environ, 'RESTIC_REPOSITORY': self._gen_repository(), 'RESTIC_CACHE_DIR': cache_dir}
+
+        if self._password is not None:
+            env['RESTIC_PASSWORD'] = self._password
         host = self._location.host
 
         if self._location.protocol == 's3' and host.user and host.password:

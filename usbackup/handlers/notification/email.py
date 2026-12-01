@@ -36,7 +36,7 @@ class EmailHandler(NotificationHandler):
         try:
             await CmdExec.exec(self._email_command, input=message)
         except Exception as e:
-            raise NotificationHandlerError(f'Email exception: {e}', 1011)
+            raise NotificationHandlerError(f'Email exception: {e}')
         
     def _gen_email_body(self, status: str, results: list[ResultModel], *, elapsed: datetime.timedelta, errors: list[str] = []) -> str:
         summary_table = ''

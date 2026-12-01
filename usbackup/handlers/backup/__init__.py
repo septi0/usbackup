@@ -1,29 +1,56 @@
 import logging
 import uuid
 from abc import ABC, abstractmethod
-from usbackup.libraries.cleanup_queue import CleanupQueue
 from usbackup.models.handler_base import HandlerBaseModel
-from usbackup.models.host import HostModel
-from usbackup.models.path import PathModel
+from usbackup.libraries.stream_transform import StreamTransform
+from usbackup.services.source_host import SourceHost
+from usbackup.services.version_writer import VersionWriter
 
 __all__ = ['BackupHandler', 'BackupHandlerError']
 
 class BackupHandler(ABC):
     handler: str | None = None
-    
-    def __init__(self, model: HandlerBaseModel, host: HostModel, *, cleanup: CleanupQueue, logger: logging.Logger):
-        self._host: HostModel = host
-        
-        self._cleanup: CleanupQueue = cleanup
+    # the stream transforms the handler asks its writer for by name, also used to undo them on restore
+    transforms: dict[str, type[StreamTransform]] = {}
+
+    def __init__(self, model: HandlerBaseModel, host: SourceHost, *, logger: logging.Logger, writer: VersionWriter):
+        # the source host, where the handler runs its commands and cleans up what it creates
+        self._host: SourceHost = host
+        # the only way the handler stores data, in its format
+        self._writer: VersionWriter = writer
+
         self._logger: logging.Logger = logger
-        
+
         self._id: str = str(uuid.uuid4())
 
+    def _select(self, items: list, limit: list, exclude: list, what: str) -> list:
+        """
+        The items found on the host that limit (all when empty) and exclude leave, logged as what (e.g. "VMs").
+        """
+        # e.g. a deleted or renamed VM, the others are still backed up
+        missing = [item for item in limit if item not in items]
+
+        if missing:
+            self._logger.warning(f'limit names {what} not found on "{self._host}": {", ".join(str(item) for item in missing)}')
+
+        if not items:
+            self._logger.info(f'No {what} found on "{self._host}"')
+            return []
+
+        selected = [item for item in items if (not limit or item in limit) and item not in exclude]
+
+        if selected:
+            self._logger.info(f'Backing up {what} "{selected}"')
+        else:
+            self._logger.info(f'No {what} left to backup after limit/exclude filters')
+
+        return selected
+
     @abstractmethod
-    async def backup(self, backup_dst: PathModel, backup_dst_link: PathModel | None = None) -> None:
-        pass
-    
+    async def backup(self) -> None:
+        """
+        Back up the handler's data from the source host through the writer.
+        """
+
 class BackupHandlerError(Exception):
-    def __init__(self, message, code):
-        super().__init__(message)
-        self.code = code
+    pass

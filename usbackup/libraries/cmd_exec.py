@@ -4,6 +4,7 @@ import hashlib
 import shlex
 import os
 from usbackup.models.host import HostModel
+from usbackup.libraries.stream_transform import StreamTransform
 from typing import IO, Any
 
 __all__ = ['CmdExec', 'CmdExecError', 'CmdExecProcessError']
@@ -25,6 +26,8 @@ class CmdExec:
     _ssh_control_persist: int = 60
     # longer error output is cut to this many lines
     _max_error_lines: int = 20
+    # streams read through Python are read in parts of this size
+    _read_size: int = 1024 * 1024
     # unreachable hosts fail after 30 s and dead connections are detected within about a minute, instead of hanging
     ssh_timeout_opts: list[str] = ['-o', 'ConnectTimeout=30', '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=4']
     
@@ -132,6 +135,89 @@ class CmdExec:
         
         return cls._gen_error_message(src_cmd, src_err, src_code) if src_code != 0 else ''
     
+    @classmethod
+    async def pipe_through(cls, src_cmd: list, dst_cmd: list, transform: StreamTransform | None, *, src_host: HostModel | None = None, dst_env: dict | None = None, src_ok_codes: tuple[int, ...] = ()) -> tuple[str, str]:
+        """
+        Pipe the stdout of src_cmd, run on src_host, through transform into the stdin of the local dst_cmd. Returns the output of dst_cmd,
+        and the error output of src_cmd when it exited with one of src_ok_codes, as a warning.
+        The stdin of dst_cmd is closed only after src_cmd succeeded and transform accepted the whole stream, otherwise dst_cmd is stopped,
+        so a command that saves its input on end of file (e.g. a backup from stdin) never saves a cut off stream.
+        """
+        dst = await asyncio.create_subprocess_exec(*dst_cmd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=dst_env)
+        dst_output = asyncio.ensure_future(asyncio.gather(dst.stdout.read(), dst.stderr.read()))
+
+        async def write(data: bytes) -> None:
+            dst.stdin.write(data)
+            await dst.stdin.drain()
+
+        try:
+            warning = await cls._read_through(src_cmd, src_host, transform, write, ok_codes=src_ok_codes)
+        except BaseException as e:
+            await cls._terminate(dst)
+            await dst_output
+
+            # dst stopping first breaks the pipe, its own error says why
+            if isinstance(e, (BrokenPipeError, ConnectionResetError)) and dst.returncode:
+                raise CmdExecProcessError(cls._gen_error_message(dst_cmd, (await dst_output)[1], dst.returncode), dst.returncode) from e
+
+            raise
+
+        dst.stdin.close()
+
+        try:
+            out, err = await dst_output
+            await dst.wait()
+        except asyncio.CancelledError:
+            await cls._terminate(dst)
+            raise
+
+        if dst.returncode != 0:
+            raise CmdExecProcessError(cls._gen_error_message(dst_cmd, err, dst.returncode), dst.returncode)
+
+        return out.decode('utf-8').strip(), warning
+
+    @classmethod
+    async def stream_to_file(cls, cmd: list, path: str, transform: StreamTransform | None, *, env: dict | None = None) -> None:
+        """
+        Write the stdout of the local cmd through transform into the local file at path, failing if either fails.
+        """
+        with open(path, 'xb') as file:
+            async def write(data: bytes) -> None:
+                file.write(data)
+
+            await cls._read_through(cmd, None, transform, write, env=env)
+
+    @classmethod
+    async def _read_through(cls, cmd: list, host: HostModel | None, transform: StreamTransform | None, write, *, env: dict | None = None, ok_codes: tuple[int, ...] = ()) -> str:
+        if host and not host.local:
+            cmd = cls.gen_ssh_cmd(cmd, host)
+            env = cls.gen_ssh_env(host, env)
+
+        logging.debug(f'Reading through {type(transform).__name__ if transform else "nothing"}: {cmd}')
+
+        process = await asyncio.create_subprocess_exec(*cmd, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=env)
+        # read alongside, a command writing much to stderr (e.g. progress) would otherwise block
+        err = asyncio.ensure_future(process.stderr.read())
+
+        try:
+            while data := await process.stdout.read(cls._read_size):
+                await write(transform.feed(data) if transform else data)
+
+            await process.wait()
+
+            if process.returncode != 0 and process.returncode not in ok_codes:
+                raise CmdExecProcessError(cls._gen_error_message(cmd, await err, process.returncode), process.returncode)
+
+            if transform:
+                transform.finish()
+        except BaseException:
+            await cls._terminate(process)
+            raise
+        finally:
+            await err
+
+        return cls._gen_error_message(cmd, await err, process.returncode) if process.returncode != 0 else ''
+
     @classmethod
     def _gen_error_message(cls, cmd: list, stderr: bytes | None, code: int | None) -> str:
         # stderr is None when the caller did not capture it

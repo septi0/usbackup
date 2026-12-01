@@ -2,7 +2,9 @@ import asyncio
 import datetime
 from abc import ABC, abstractmethod
 from usbackup.libraries.cleanup_queue import CleanupQueue
+from usbackup.libraries.stream_transform import StreamTransform
 from usbackup.models.path import PathModel
+from usbackup.models.host import HostModel
 
 __all__ = ['SnapshotRepository', 'SnapshotRepositoryError', 'RepositoryLockedError', 'Snapshot', 'BackupSummary']
 
@@ -13,9 +15,11 @@ class RepositoryLockedError(SnapshotRepositoryError):
     pass
 
 class Snapshot:
-    def __init__(self, id: str, date: datetime.datetime) -> None:
+    def __init__(self, id: str, date: datetime.datetime, *, tags: list[str] | None = None, paths: list[str] | None = None) -> None:
         self._id: str = id
         self._date: datetime.datetime = date
+        self._tags: list[str] = tags or []
+        self._paths: list[str] = paths or []
 
     @property
     def id(self) -> str:
@@ -24,6 +28,20 @@ class Snapshot:
     @property
     def date(self) -> datetime.datetime:
         return self._date
+
+    @property
+    def tags(self) -> list[str]:
+        return self._tags
+
+    @property
+    def paths(self) -> list[str]:
+        return self._paths
+
+    def tag(self, name: str) -> str | None:
+        """
+        The value of a NAME=VALUE tag.
+        """
+        return next((tag.split('=', 1)[1] for tag in self._tags if tag.startswith(f'{name}=')), None)
 
 class BackupSummary:
     # a backend may not report every count, missing ones are None
@@ -49,6 +67,12 @@ class BackupSummary:
     def bytes_added(self) -> int | None:
         return self._bytes_added
 
+    def __str__(self) -> str:
+        counts = [f'{self._files_new} new' if self._files_new is not None else None, f'{self._files_changed} changed files' if self._files_changed is not None else None, f'{self._bytes_added / 1048576:.1f} MiB added' if self._bytes_added is not None else None]
+        details = ', '.join(count for count in counts if count)
+
+        return f'Snapshot {self._snapshot_id[:8]} saved' + (f': {details}' if details else '')
+
 class SnapshotRepository(ABC):
     """
     The repository holding the versions of one source as snapshots, kept by a backup tool (the backend).
@@ -62,9 +86,10 @@ class SnapshotRepository(ABC):
     lock_dir: str | None = None
     run_dir: str | None = None
 
-    def __init__(self, location: PathModel, password: str, source: str) -> None:
+    def __init__(self, location: PathModel, password: str | None, source: str) -> None:
         self._location: PathModel = location
-        self._password: str = password
+        # None for a repository without a password
+        self._password: str | None = password
         self._source: str = source
 
     @property
@@ -87,9 +112,10 @@ class SnapshotRepository(ABC):
 
     @classmethod
     @abstractmethod
-    def check_requirements(cls) -> None:
+    def check_requirements(cls) -> str | None:
         """
         Fail with a SnapshotRepositoryError if the backend can't run on this server, e.g. its tool is too old.
+        Returns a warning when it runs but a newer tool is recommended.
         """
 
     @abstractmethod
@@ -115,6 +141,25 @@ class SnapshotRepository(ABC):
         """
 
     @abstractmethod
+    async def backup_stream(self, cmd: list, host: HostModel, name: str, date: datetime.datetime, tags: list[str], transform: StreamTransform | None, *, ok_codes: tuple[int, ...] = ()) -> tuple[BackupSummary, str]:
+        """
+        Save the output of cmd, run on host, through transform as the file name of a snapshot dated date, completely or not at all.
+        Exit codes of cmd in ok_codes count as success, its error output is then returned as a warning.
+        """
+
+    @abstractmethod
+    async def dump(self, snapshot_id: str, path: str, target: str, transform: StreamTransform | None) -> None:
+        """
+        Write the file path of the snapshot through transform into the new local file target.
+        """
+
+    @abstractmethod
+    async def copy(self, source: 'SnapshotRepository', snapshot_ids: list[str]) -> None:
+        """
+        Copy snapshots of the local repository source, of the same backend, into this one.
+        """
+
+    @abstractmethod
     async def ls(self, snapshot_id: str, path: str) -> list[str]:
         """
         Path and what it directly contains in the snapshot, relative to the version (its root is ''), empty if path isn't there.
@@ -133,8 +178,10 @@ class SnapshotRepository(ABC):
         """
 
     @abstractmethod
-    async def forget(self, snapshot_id: str) -> None:
-        pass
+    async def forget(self, snapshot_ids: list[str]) -> None:
+        """
+        Remove the snapshots together, in one operation.
+        """
 
     @abstractmethod
     async def prune(self) -> None:
