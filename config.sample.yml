@@ -40,6 +40,9 @@ sources:
       exclude: [rpool/data/scratch]
       # Send blocks as stored on disk (zfs send -Lec), smaller streams. Default: true
       compressed: true
+      # full: a whole stream every run. incremental: only what changed since the previous version,
+      # a chain of parts that starts over every 30 runs. Default: full
+      format: full
 
     # Home Assistant backup (ha backups new).
     - handler: homeassistant

@@ -12,6 +12,8 @@ Added:
 
 - `ls` lists one level of a version: files with their sizes, and folders. It takes the same options as `restore`, and `--json`. Deduplicated VM dumps are listed too.
 - `restore --target -` writes one file to stdout, for example straight into `zfs receive` on another host, without a copy on the backup server. Deduplicated VM dumps come out as the original `.vma`.
+- `zfs_datasets` takes `format: incremental`: each run stores only what changed since the previous version, as the next part of a chain per dataset. A version holds its whole chain, unchanged parts hard-linked, and a chain starts over every 30 runs. The host keeps two bookmarks per dataset, no snapshots.
+- Backup handlers get the names of the version and of the previous one, a stable id for what they keep on the host, and the previous version's file names from their writer. `unchanged()` without a size and date keeps a file as it is. See "Handlers are plugins" in CONTRIBUTING.md.
 - `--path` of `restore` and `ls` takes a VM ID for `proxmox_vms` (`--path 100`) and a dataset for `zfs_datasets` (`--path rpool/data`). When nothing matches, the error lists what the version holds.
 
 Changed:

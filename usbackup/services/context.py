@@ -1,5 +1,6 @@
 import re
 import asyncio
+import hashlib
 import logging
 import datetime
 from abc import ABC, abstractmethod
@@ -32,6 +33,7 @@ class ContextService(ABC):
         self._name: str = source.name
         self._host: HostModel = source.host
         self._handlers: list[HandlerBaseModel] = source.handlers
+        self._storage_name: str = storage.name
         self._storage_path: PathModel = storage.path
         self._destination: PathModel = storage.path.join(source.name)
         self._version_format: str = '%Y_%m_%d-%H_%M_%S'
@@ -58,6 +60,12 @@ class ContextService(ABC):
     def handler_snapshots(self) -> HandlerSnapshots:
         # set by each format's context
         return self._snapshots
+
+    def handler_id(self, handler: str) -> str:
+        """
+        A short id of a handler's data on this storage, the same in every run and config order, e.g. to name what the handler keeps on the host.
+        """
+        return hashlib.sha256(f'{self._name}\0{handler}\0{self._storage_name}'.encode()).hexdigest()[:8]
 
     async def get_versions(self) -> list[BackupVersionModel]:
         await self._ensure_versions_cache()

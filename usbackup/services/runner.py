@@ -147,10 +147,10 @@ class Runner:
         return resolved
     
     def _choices(self, handler: str, entries: list[Entry]) -> str:
-        # items by the names the user knows them by, other files by their own
+        # items by the names the user knows them by, other files by their own, an item stored in several files once
         items = self._handler_class(handler)
         
-        return ', '.join((items.file_item(entry.name) if items else None) or entry.name for entry in entries)
+        return ', '.join(dict.fromkeys((items.file_item(entry.name) if items else None) or entry.name for entry in entries))
     
     def _handler_class(self, handler: str):
         try:

@@ -175,7 +175,7 @@ Restore with `usbackup restore`, browse with `usbackup mount`. Both only read th
 usbackup versions --source web1
 usbackup ls --source web1 --handler files --path /etc
 usbackup restore --source web1 --path /etc/nginx --target /root/restore
-usbackup restore --source nas --path rpool/data --target - | ssh root@nas zfs receive rpool/data-restored
+usbackup restore --source web1 --path /etc/nginx/nginx.conf --target - | less
 usbackup mount --source web1 --version 2026-11-27 --mountpoint /root/browse
 ```
 
@@ -183,7 +183,7 @@ usbackup mount --source web1 --version 2026-11-27 --mountpoint /root/browse
 - `--version` is `latest` (the default), a date (`2026-11-27`) or a version name from `usbackup versions`.
 - `--path` is a path for `files` and `ftp`, a VM ID for `proxmox_vms`, a dataset for `zfs_datasets`, or a file name as `ls` shows it.
 - `ls` lists one level of a version, with file sizes.
-- `restore` copies into an empty or new local folder, and `--path` restores only part of it. `--target -` writes a single file to stdout instead.
+- `restore` copies into an empty or new local folder, and `--path` restores only part of it. `--target -` writes a single file to stdout instead, to pipe it into another command.
 - `mount` shows the version read-only until Ctrl-C, except VM dumps with `format: deduplicated`, which are restored instead.
 
 What a restore gives back:
@@ -193,6 +193,7 @@ What a restore gives back:
 | `files` | the files under their full path, for example `etc/nginx/` |
 | `files` (`format: archive`) | `archive.tar.gz` |
 | `zfs_datasets` | one stream per dataset, for example `rpool_data.zfs` |
+| `zfs_datasets` (`format: incremental`) | one chain per dataset, for example `rpool_data.000.zfs`, `rpool_data.001.zfs`, received in order |
 | `proxmox_vms` | one dump per VM, for example `vzdump-qemu-100.vma.zst` (`format: deduplicated`: `vzdump-qemu-100.vma`) |
 | `command` | the command's output, for example `all.sql.zst` |
 | `homeassistant` | `archive.tar`, a Home Assistant backup |

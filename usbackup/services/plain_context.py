@@ -134,9 +134,9 @@ class PlainContextService(ContextService):
         The writer of the handler's part of version, in the handler's format, with previous for its unchanged data.
         """
         if handler.deduplicated:
-            return DeduplicatedVersionWriter(self._snapshots, version, self._host, handler.handler, logger=logger)
+            return DeduplicatedVersionWriter(self._snapshots, version, previous, self._host, handler.handler, self.handler_id(handler.handler), logger=logger)
 
-        return PlainVersionWriter(version.path.join(handler.handler), previous.path.join(handler.handler) if previous else None, self._host, handler.handler, logger=logger)
+        return PlainVersionWriter(version, previous, self._host, handler.handler, self.handler_id(handler.handler), logger=logger)
 
     async def write_version(self, version: BackupVersionModel, src: PathModel, previous: BackupVersionModel | None, *, bwlimit: int | None = None, snapshots: HandlerSnapshots | None = None) -> None:
         # the handler snapshots first, a failed version is removed with all of its parts

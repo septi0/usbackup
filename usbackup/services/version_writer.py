@@ -22,10 +22,34 @@ class VersionWriter(ABC):
     the writer knows the destination, the previous version and how unchanged data is kept. With incremental, which the handler
     offers as a choice of its format, data identical to the previous version's is hard-linked to it instead of taking space again.
     """
-    def __init__(self, host: HostModel, handler: str, *, logger: logging.Logger) -> None:
+    def __init__(self, version: BackupVersionModel, previous: BackupVersionModel | None, host: HostModel, handler: str, id: str, *, logger: logging.Logger) -> None:
+        self._version: BackupVersionModel = version
+        self._previous_version: BackupVersionModel | None = previous
         self._host: HostModel = host
         self._handler: str = handler
+        self._id: str = id
         self._logger: logging.Logger = logger
+
+    @property
+    def version(self) -> str:
+        """
+        The name of the version being written.
+        """
+        return self._version.version
+
+    @property
+    def previous_version(self) -> str | None:
+        """
+        The name of the version unchanged data is kept from, None on a first run.
+        """
+        return self._previous_version.version if self._previous_version else None
+
+    @property
+    def id(self) -> str:
+        """
+        A short id of the handler's data, the same in every run for a source, handler and storage, e.g. to name what the handler keeps on the host.
+        """
+        return self._id
 
     async def prepare(self) -> None:
         """
@@ -58,9 +82,16 @@ class VersionWriter(ABC):
         """
 
     @abstractmethod
-    async def unchanged(self, name: str, size: int, mtime: float) -> bool:
+    async def unchanged(self, name: str, size: int | None = None, mtime: float | None = None) -> bool:
         """
         Keep the previous version's file name when its size and date match, so the handler doesn't fetch it again. Returns whether it did.
+        Without a size and date, the handler knows the file is unchanged and it is kept as it is.
+        """
+
+    @abstractmethod
+    async def previous_files(self) -> list[str]:
+        """
+        The names of the files directly in the handler's part of the previous version, empty on a first run.
         """
 
     def _check_name(self, name: str) -> str:
@@ -76,11 +107,11 @@ class PlainVersionWriter(VersionWriter):
     """
     Writes into the handler's folder of the version. A version being backed up is always on a local storage.
     """
-    def __init__(self, dest: PathModel, previous: PathModel | None, host: HostModel, handler: str, *, logger: logging.Logger) -> None:
-        super().__init__(host, handler, logger=logger)
+    def __init__(self, version: BackupVersionModel, previous: BackupVersionModel | None, host: HostModel, handler: str, id: str, *, logger: logging.Logger) -> None:
+        super().__init__(version, previous, host, handler, id, logger=logger)
 
-        self._dest: PathModel = dest
-        self._previous: PathModel | None = previous
+        self._dest: PathModel = version.path.join(handler)
+        self._previous: PathModel | None = previous.path.join(handler) if previous else None
 
     async def prepare(self) -> None:
         # a handler that ran shows up in the version even when it had nothing to write
@@ -121,7 +152,7 @@ class PlainVersionWriter(VersionWriter):
         if incremental:
             self._link_if_unchanged(name, mtime=mtime)
 
-    async def unchanged(self, name: str, size: int, mtime: float) -> bool:
+    async def unchanged(self, name: str, size: int | None = None, mtime: float | None = None) -> bool:
         previous = self._previous_file(name)
 
         if not previous or not os.path.isfile(previous):
@@ -130,12 +161,18 @@ class PlainVersionWriter(VersionWriter):
         stat = os.stat(previous)
 
         # dates with a precision of a second, like most servers list them
-        if stat.st_size != size or abs(stat.st_mtime - mtime) > 1:
+        if (size is not None and stat.st_size != size) or (mtime is not None and abs(stat.st_mtime - mtime) > 1):
             return False
 
         os.link(previous, self._path(name).path)
 
         return True
+
+    async def previous_files(self) -> list[str]:
+        if not self._previous or not os.path.isdir(self._previous.path):
+            return []
+
+        return sorted(entry.name for entry in os.scandir(self._previous.path) if entry.is_file(follow_symlinks=False))
 
     def _path(self, name: str) -> PathModel:
         path = self._dest.join(self._check_name(name))
@@ -169,11 +206,10 @@ class DeduplicatedVersionWriter(VersionWriter):
     """
     Writes each file as a snapshot of the source's repository, which stores unchanged data only once.
     """
-    def __init__(self, snapshots: HandlerSnapshots, version: BackupVersionModel, host: HostModel, handler: str, *, logger: logging.Logger) -> None:
-        super().__init__(host, handler, logger=logger)
+    def __init__(self, snapshots: HandlerSnapshots, version: BackupVersionModel, previous: BackupVersionModel | None, host: HostModel, handler: str, id: str, *, logger: logging.Logger) -> None:
+        super().__init__(version, previous, host, handler, id, logger=logger)
 
         self._snapshots: HandlerSnapshots = snapshots
-        self._version: BackupVersionModel = version
 
     async def stream(self, cmd: list, name: str, *, ok_codes: tuple[int, ...] = (), transform: str | None = None, compress: str | None = None, incremental: bool = False) -> str:
         # compressed data changes completely with every change, the repository compresses by itself
@@ -191,8 +227,11 @@ class DeduplicatedVersionWriter(VersionWriter):
     async def write(self, name: str, data: bytes | AsyncIterable[bytes], *, mtime: float | None = None, incremental: bool = False) -> None:
         raise self._unsupported('write')
 
-    async def unchanged(self, name: str, size: int, mtime: float) -> bool:
+    async def unchanged(self, name: str, size: int | None = None, mtime: float | None = None) -> bool:
         raise self._unsupported('unchanged')
+
+    async def previous_files(self) -> list[str]:
+        raise self._unsupported('previous_files')
 
     def _unsupported(self, method: str) -> VersionWriterError:
         # added when a handler with "format: deduplicated" needs it
