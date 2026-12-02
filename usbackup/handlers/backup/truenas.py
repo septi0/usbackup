@@ -5,9 +5,6 @@ class TruenasHandlerModel(HandlerBaseModel):
 
 class TruenasHandler(BackupHandler):
     handler: str = 'truenas'
-    
-    def __init__(self, model: TruenasHandlerModel, *args, **kwargs) -> None:
-        super().__init__(model, *args, **kwargs)
 
     async def backup(self) -> None:
         self._logger.info(f'Copying config files from "{self._host}"')

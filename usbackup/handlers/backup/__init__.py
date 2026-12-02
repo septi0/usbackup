@@ -1,5 +1,4 @@
 import logging
-import uuid
 from abc import ABC, abstractmethod
 from usbackup.models.handler_base import HandlerBaseModel
 from usbackup.libraries.stream_transform import StreamTransform
@@ -20,8 +19,6 @@ class BackupHandler(ABC):
         self._writer: VersionWriter = writer
 
         self._logger: logging.Logger = logger
-
-        self._id: str = str(uuid.uuid4())
 
     @classmethod
     def item_file(cls, item: str) -> str:

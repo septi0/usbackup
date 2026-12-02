@@ -1,5 +1,6 @@
 import asyncio
 import datetime
+import logging
 from abc import ABC, abstractmethod
 from usbackup.libraries.cleanup_queue import CleanupQueue
 from usbackup.libraries.fs import Entry
@@ -200,3 +201,16 @@ class SnapshotRepository(ABC):
     @abstractmethod
     async def check(self) -> None:
         pass
+
+    async def maintain(self, logger: logging.Logger, label: str = '') -> None:
+        """
+        Prune, then check the repository. A step finding it locked is skipped until the next run.
+        """
+        for name, action in (('prune', self.prune), ('check', self.check)):
+            logger.info(f'Running {self.name} {name}{label}')
+
+            try:
+                await action()
+            except RepositoryLockedError as e:
+                # a restore or mount reads the repository, the next run does it instead
+                logger.warning(f'Repository is locked, {self.name} {name} skipped until the next run. {e}')

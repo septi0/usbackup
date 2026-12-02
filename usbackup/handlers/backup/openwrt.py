@@ -5,9 +5,6 @@ class OpenwrtHandlerModel(HandlerBaseModel):
 
 class OpenwrtHandler(BackupHandler):
     handler: str = 'openwrt'
-    
-    def __init__(self, model: OpenwrtHandlerModel, *args, **kwargs) -> None:
-        super().__init__(model, *args, **kwargs)
 
     async def backup(self) -> None:
         archive_path = '/tmp/archive.tar.gz'

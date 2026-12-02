@@ -47,7 +47,7 @@ class ZfsDatasetsHandler(BackupHandler):
             if self._format == 'incremental':
                 await self._backup_incremental(dataset)
             else:
-                await self._send(dataset, f'{dataset}@backup-{self._id}', self.item_file(dataset) + '.zfs')
+                await self._send(dataset, f'{dataset}@usbackup-full-{self._writer.id}-{self._writer.version}', self.item_file(dataset) + '.zfs')
 
     async def _backup_incremental(self, dataset: str) -> None:
         # named after the handler and version, so a chain only ever uses and removes its own

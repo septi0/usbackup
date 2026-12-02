@@ -36,7 +36,6 @@ def parse_source_retention_policy(value: str) -> tuple[str, dict[str, int]]:
     return source, parse_retention_policy(policy)
 
 def main():
-    # get args from command line
     parser = argparse.ArgumentParser(description=__description__)
     
     parser.add_argument('--config', dest='config_file', help='Alternative config file')
@@ -46,7 +45,7 @@ def main():
 
     subparsers = parser.add_subparsers(title="Commands", dest="command")
     
-    daemon_parser = subparsers.add_parser('daemon', help='Run as daemon and perform actions based on configured jobs')
+    subparsers.add_parser('daemon', help='Run as daemon and perform actions based on configured jobs')
     job_parser = subparsers.add_parser('run', help='Run a job based on the provided paramaters')
     
     job_parser.add_argument('--job', dest='job', help='Name of a configured job to run, as configured. Can only be combined with --limit and --exclude, to run some of its sources')
@@ -100,7 +99,7 @@ def main():
     ls_parser.add_argument('--path', dest='path', help='Path inside the handler folder to list, e.g. /etc for files, a VM ID for proxmox_vms or a dataset for zfs_datasets')
     ls_parser.add_argument('--json', dest='json', action='store_true', help='Output the list in JSON format')
     
-    configtest_parser = subparsers.add_parser('configtest', help='Test the configuration file')
+    subparsers.add_parser('configtest', help='Test the configuration file')
     stats_parser = subparsers.add_parser('stats', help='Show some stats')
     healthcheck_parser = subparsers.add_parser('healthcheck', help='Check that the service is running and the last backups succeeded recently, for monitoring. Exits with 1 if a problem is found')
     
@@ -169,7 +168,7 @@ def main():
             loc = '.'.join(str(x) for x in error['loc']) if error['loc'] else 'general'
             print(f"  - {loc}: {error['msg']}")
 
-        print(f"\nCheck documentation for more information on how to configure UsBackup")
+        print("\nCheck documentation for more information on how to configure UsBackup")
         sys.exit(2)
     except (UsBackupRuntimeError, OSError) as e:
         # startup errors like a missing or unreadable config file are reported without a traceback
@@ -206,6 +205,8 @@ def main():
             if not isinstance(listing, str):
                 sys.exit(1)
             
+            # names that aren't valid UTF-8 are printed as their bytes
+            sys.stdout.reconfigure(errors='surrogateescape')
             print(listing)
         elif args.command == 'versions':
             versions = usbackup.versions(args.storage, args.source, format='json' if args.json else 'text')

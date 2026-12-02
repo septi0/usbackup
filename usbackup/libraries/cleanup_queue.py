@@ -31,9 +31,6 @@ class CleanupQueue:
         
         self._retry_lock: asyncio.Lock = asyncio.Lock()
 
-    def has_items(self) -> bool:
-        return bool(self._queue)
-
     def push(self, id: str, action: str, **params: Any) -> None:
         """
         Queue a cleanup action. Params must be plain data, so entries stay readable across versions.
@@ -61,11 +58,6 @@ class CleanupQueue:
         
         self._persist()
         
-    def clear(self) -> None:
-        self._queue.clear()
-        
-        self._persist()
-    
     async def consume(self, id: str) -> None:
         index = self._get_index(id)
         
@@ -296,9 +288,6 @@ class CleanupQueue:
         # already gone, e.g. restic unmounts itself when it is stopped
         if path in mounted:
             await CmdExec.exec(['umount', '--lazy', path])
-    
-    async def _action_datastore_set(self, key: str, value: Any) -> None:
-        self._datastore.set(key, value)
     
     def _persist(self) -> None:
         # without the owner lock nothing was ever pushed, so there is nothing to persist

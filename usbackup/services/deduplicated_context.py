@@ -185,14 +185,7 @@ class DeduplicatedContextService(ContextService):
         if not self._repository_exists:
             return
 
-        for name, action in (('prune', repository.prune), ('check', repository.check)):
-            self._logger.info(f'Running {repository.name} {name}')
-
-            try:
-                await action()
-            except RepositoryLockedError as e:
-                # a restore or mount reads the repository, the next run does it instead
-                self._logger.warning(f'Repository is locked, {repository.name} {name} skipped until the next run. {e}')
+        await repository.maintain(self._logger)
 
     async def _open(self) -> SnapshotRepository:
         if not self._repository:

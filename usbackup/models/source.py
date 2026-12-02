@@ -36,11 +36,11 @@ class SourceModel(BaseModel):
         
         for i, handler in enumerate(handlers):
             if not 'handler' in handler:
-                raise ValueError(f'Handler not specified')
+                raise ValueError('Handler not specified')
             
             try:
                 parsed_values.append(handler_model_factory('backup', handler['handler'], **handler))
-            except ImportError as e:
+            except ImportError:
                 raise ValueError(f'Inexistent handler "{handler["handler"]}"')
         
         # each handler type has one folder of the version, two of a kind would write into it together

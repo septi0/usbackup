@@ -94,7 +94,6 @@ class PlainContextService(ContextService):
 
         host = src.host
         cmd_prefix, ssh_opts = CmdExec.gen_ssh_opts(host)
-        remote = f'{host.user}@{host.host}' if host.user else host.host
         # read-only, and nothing in a backup (e.g. setuid programs) can be run from it
         options = f'ro,nosuid,nodev,noexec,ssh_command={shlex.join([*cmd_prefix, "ssh", *ssh_opts])}'
 
@@ -102,7 +101,7 @@ class PlainContextService(ContextService):
         cleanup.push(f'unmount_{mountpoint}', 'unmount', path=mountpoint)
 
         # sshfs serves the mount until it is stopped
-        mounted = asyncio.create_task(CmdExec.exec(['sshfs', '-f', '-o', options, f'{remote}:{src.path}', mountpoint], env=CmdExec.gen_ssh_env(host)))
+        mounted = asyncio.create_task(CmdExec.exec(['sshfs', '-f', '-o', options, f'{CmdExec.gen_ssh_remote(host)}:{src.path}', mountpoint], env=CmdExec.gen_ssh_env(host)))
 
         if not await Fs.wait_mounted(mountpoint, mounted):
             raise UsBackupRuntimeError('sshfs stopped before the version was mounted')
@@ -119,7 +118,6 @@ class PlainContextService(ContextService):
         if await Fs.exists(version_path):
             raise UsBackupRuntimeError(f'Version "{version}" already exists')
 
-        # create backup directory
         self._logger.info(f'Creating version directory {version_path}')
         await Fs.mkdir(version_path)
 
@@ -220,7 +218,6 @@ class PlainContextService(ContextService):
 
         versions = []
 
-        # get all backup directories
         for version in await Fs.ls(self._destination):
             try:
                 version_date = datetime.datetime.strptime(version, self._version_format)
@@ -230,7 +227,6 @@ class PlainContextService(ContextService):
             version_path = self._destination.join(version)
             versions.append(BackupVersionModel(version, version_path, version_date))
 
-        # sort the directories by date asc
         versions.sort(key=lambda x: x.date)
 
         self._cache_generated = True

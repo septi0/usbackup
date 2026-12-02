@@ -1,3 +1,4 @@
+import logging
 from usbackup.libraries.cmd_exec import CmdExec, CmdExecProcessError
 from usbackup.models.path import PathModel
 
@@ -41,14 +42,10 @@ class Rsync:
         remote = None
 
         if src.protocol == 'ssh':
-            src_path = f'{src.host.host}:{src_path}'
-            if src.host.user is not None:
-                src_path = f'{src.host.user}@{src_path}'
+            src_path = f'{CmdExec.gen_ssh_remote(src.host)}:{src_path}'
             remote = src.host
         elif dst.protocol == 'ssh':
-            dst_path = f'{dst.host.host}:{dst_path}'
-            if dst.host.user is not None:
-                dst_path = f'{dst.host.user}@{dst_path}'
+            dst_path = f'{CmdExec.gen_ssh_remote(dst.host)}:{dst_path}'
             remote = dst.host
 
         if remote:
@@ -57,7 +54,11 @@ class Rsync:
             if ssh_opts:
                 cmd_options += ['--rsh', f'ssh {" ".join(ssh_opts)}']
 
-        cmd_options += ['--out-format', '%t %i %f', '--stats']
+        # the list of copied files is only logged at DEBUG, otherwise it would only take memory
+        if logging.getLogger().isEnabledFor(logging.DEBUG):
+            cmd_options += ['--out-format', '%t %i %f']
+
+        cmd_options.append('--stats')
 
         try:
             return await CmdExec.exec([*cmd_prefix, 'rsync', *cmd_options, src_path, dst_path], env=CmdExec.gen_ssh_env(remote) if remote else None), ''

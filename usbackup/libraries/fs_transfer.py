@@ -7,10 +7,6 @@ __all__ = ["FsTransfer", "FsTransferError"]
 
 
 class FsTransferError(Exception):
-    """
-    Custom exception for transfer errors.
-    """
-
     pass
 
 

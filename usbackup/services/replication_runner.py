@@ -21,12 +21,12 @@ class ReplicationRunner(Runner):
         replicate_version = await replicate_context.get_completed_version()
 
         if not replicate_version:
-            raise UsBackupRuntimeError(f'No completed backup version found to replicate (a "latest" symlink is created by the first successful backup)')
+            raise UsBackupRuntimeError('No completed backup version found to replicate (a "latest" symlink is created by the first successful backup)')
 
         await self._context.ensure_destination()
 
         if not await self._acquire_lock():
-            raise UsBackupRuntimeError(f'Replication already running')
+            raise UsBackupRuntimeError('Replication already running')
 
         self._logger.info(f'Replication started at {run_time}')
 
@@ -64,35 +64,4 @@ class ReplicationRunner(Runner):
 
             error = e
 
-        # the version is marked complete before pruning, so a pruning failure never hides it from later replications
-        if not error:
-            try:
-                await self._context.mark_complete()
-            except Exception as e:
-                self._logger.exception(f'Failed to mark version "{version}" as complete. {e}')
-                error = e
-
-        if not error:
-            try:
-                await self.apply_retention_policy()
-            except Exception as e:
-                self._logger.exception(f'Failed to apply retention policy. {e}')
-                error = e
-
-        if not error:
-            try:
-                await self._context.maintain()
-            except Exception as e:
-                self._logger.exception(f'Failed to maintain the destination. {e}')
-                error = e
-
-        await self._release_lock()
-
-        finish_time = datetime.datetime.now()
-
-        elapsed = finish_time - run_time
-        elapsed_s = elapsed.total_seconds()
-
-        self._logger.info(f'Replication finished at {finish_time}. Elapsed time: {elapsed_s:.2f} seconds')
-
-        return ResultModel(self._context, error=error, elapsed=elapsed)
+        return await self._finish('Replication', version, run_time, error)

@@ -9,9 +9,6 @@ from usbackup.models.path import PathModel
 __all__ = ['Fs', 'FsError', 'Entry']
 
 class FsError(Exception):
-    """
-    Custom exception for filesystem errors.
-    """
     pass
 
 class Entry(NamedTuple):
@@ -231,9 +228,8 @@ class Fs:
         cmd_prefix, ssh_opts = CmdExec.gen_ssh_opts(host, reuse=True)
         # sftp takes the port as -P, its other options are the ssh ones
         sftp_opts = ['-P' if opt == '-p' else opt for opt in ssh_opts]
-        remote = f'{host.user}@{host.host}' if host.user else host.host
         
-        output = await CmdExec.exec([*cmd_prefix, 'sftp', '-q', *sftp_opts, remote], input=command, env=CmdExec.gen_ssh_env(host))
+        output = await CmdExec.exec([*cmd_prefix, 'sftp', '-q', *sftp_opts, CmdExec.gen_ssh_remote(host)], input=command, env=CmdExec.gen_ssh_env(host))
         
         # sftp echoes each command before its output
         return '\n'.join(line for line in output.splitlines() if not line.startswith('sftp> '))

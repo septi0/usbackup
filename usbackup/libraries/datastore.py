@@ -42,21 +42,9 @@ class Datastore:
             else:
                 raise KeyError(f"Key '{key}' not found in datastore.")
             
-    def clear(self) -> None:
-        with self._open() as db:
-            db.clear()
-
     def keys(self) -> list[str]:
         with self._open() as db:
             return list(db.keys())
-
-    def items(self) -> list[tuple[str, Any]]:
-        with self._open() as db:
-            return list(db.items())
-
-    def values(self) -> list[Any]:
-        with self._open() as db:
-            return list(db.values())
     
     def _read(self, db: shelve.Shelf, key: str, default: Any) -> Any:
         if key not in db:

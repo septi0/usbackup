@@ -57,17 +57,17 @@ class VersionWriter(ABC):
         """
 
     @abstractmethod
-    async def stream(self, cmd: list, name: str, *, ok_codes: tuple[int, ...] = (), transform: str | None = None, compress: str | None = None, incremental: bool = False) -> str:
+    async def stream(self, cmd: list, name: str, *, ok_codes: tuple[int, ...] = (), transform: str | None = None, compress: str | None = None) -> str:
         """
         Store the output of cmd, run on the source host, as the file name. Exit codes of cmd in ok_codes count as success, its error output is then returned as a warning.
         compress (zstd or gzip) compresses on the backup server, a transform (one of the handler's transforms) only applies where data is deduplicated.
         """
 
-    async def copy_file(self, path: str, name: str, *, incremental: bool = False) -> None:
+    async def copy_file(self, path: str, name: str) -> None:
         """
         Store the content of the file path of the source host as the file name.
         """
-        await self.stream(['cat', path], name, incremental=incremental)
+        await self.stream(['cat', path], name)
 
     @abstractmethod
     async def copy_tree(self, src: str, *, relative: bool = False, exclude: list[str] = [], bwlimit: int | None = None, live_source: bool = False, incremental: bool = False) -> tuple[str, str]:
@@ -122,14 +122,9 @@ class PlainVersionWriter(VersionWriter):
         if self._previous:
             self._logger.info(f'Using "{self._previous}" for unchanged data')
 
-    async def stream(self, cmd: list, name: str, *, ok_codes: tuple[int, ...] = (), transform: str | None = None, compress: str | None = None, incremental: bool = False) -> str:
+    async def stream(self, cmd: list, name: str, *, ok_codes: tuple[int, ...] = (), transform: str | None = None, compress: str | None = None) -> str:
         # a plain version keeps the original files, a transform only helps deduplication
-        warning = await FsTransfer.stream(cmd, self._host, self._path(name), ok_codes=ok_codes, compress=compress)
-
-        if incremental:
-            self._link_if_unchanged(name)
-
-        return warning
+        return await FsTransfer.stream(cmd, self._host, self._path(name), ok_codes=ok_codes, compress=compress)
 
     async def copy_tree(self, src: str, *, relative: bool = False, exclude: list[str] = [], bwlimit: int | None = None, live_source: bool = False, incremental: bool = False) -> tuple[str, str]:
         link_dest = self._previous if incremental else None
@@ -211,7 +206,7 @@ class DeduplicatedVersionWriter(VersionWriter):
 
         self._snapshots: HandlerSnapshots = snapshots
 
-    async def stream(self, cmd: list, name: str, *, ok_codes: tuple[int, ...] = (), transform: str | None = None, compress: str | None = None, incremental: bool = False) -> str:
+    async def stream(self, cmd: list, name: str, *, ok_codes: tuple[int, ...] = (), transform: str | None = None, compress: str | None = None) -> str:
         # compressed data changes completely with every change, the repository compresses by itself
         if compress:
             raise VersionWriterError(f'The "{self._handler}" handler can\'t compress with "format: deduplicated"')

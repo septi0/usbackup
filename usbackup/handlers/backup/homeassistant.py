@@ -7,21 +7,16 @@ class HomeassistantHandlerModel(HandlerBaseModel):
 class HomeassistantHandler(BackupHandler):
     handler: str = 'homeassistant'
 
-    def __init__(self, model: HomeassistantHandlerModel, *args, **kwargs) -> None:
-        super().__init__(model, *args, **kwargs)
-
     async def backup(self) -> None:
         self._logger.info(f'Generating backup archive on "{self._host}"')
         
         result = await self._host.exec(['ha', 'backups', 'new', '--name', 'usbackup', '--raw-json', '--no-progress'])
         
-        # convert result to json
         try:
             result = json.loads(result)
         except json.JSONDecodeError as e:
             raise BackupHandlerError(f'Failed to parse JSON: {e}')
         
-        # make sure result exists and is ok
         if 'result' not in result or 'data' not in result or result['result'] != 'ok':
             raise BackupHandlerError(f'Invalid backup result: {result}')
         

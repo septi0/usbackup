@@ -153,7 +153,7 @@ class UsBackupManager:
         # a read only query never runs cleanup jobs, which may need slow or unreachable remote hosts
         return self._run_main(self._ls, storage, source, handler, version, self._get_handler_path(path or ''), format, recover=False)
     
-    def stats(self, format: str, size: bool = False) -> None:
+    def stats(self, format: str, size: bool = False) -> str | bool:
         """ Get the current stats of the backup service, optionally with the size of the latest versions."""
         # a read only query never runs cleanup jobs, which may need slow or unreachable remote hosts
         return self._run_main(self._get_stats, format=format, size=size, recover=False)
@@ -269,7 +269,7 @@ class UsBackupManager:
         elif os.getuid() == 0:
             filepath = '/var/lib/usbackup/data.db'
         else:
-            filepath = os.path.expanduser(f'~/.usbackup/data.db')
+            filepath = os.path.expanduser('~/.usbackup/data.db')
 
         directory = os.path.dirname(filepath)
         
@@ -401,7 +401,7 @@ class UsBackupManager:
 
         try:
             output = loop.run_until_complete(main_task(*args, **kwargs))
-        except (GracefulExit) as e:
+        except GracefulExit:
             self._logger.info("Received termination signal")
         except UsBackupRuntimeError as e:
             # an expected problem, like a storage that isn't mounted, needs no traceback
@@ -636,8 +636,14 @@ class UsBackupManager:
         if not name:
             backed_up = list(dict.fromkeys(job.dest for job in self._model.jobs if job.type == 'backup' and source in [model.name for model in self._get_job_sources(job)]))
             
-            if len(backed_up) != 1:
-                raise UsBackupRuntimeError(f'--storage is required for "{source}", the storages are: {", ".join(storage.name for storage in self._model.storages)}')
+            storages = ", ".join(storage.name for storage in self._model.storages)
+
+            # a source no longer in the config can still be on a storage
+            if not backed_up:
+                raise UsBackupRuntimeError(f'Source "{source}" isn\'t backed up by any job, give --storage to look for it on a storage: {storages}')
+
+            if len(backed_up) > 1:
+                raise UsBackupRuntimeError(f'--storage is required for "{source}", the storages are: {storages}')
             
             name = backed_up[0]
         
@@ -708,7 +714,8 @@ class UsBackupManager:
         rows = [['SOURCE', 'LAST RUN', 'RESULT', 'LAST SUCCESS', 'ELAPSED', *(['SIZE'] if size else [])]]
         
         for name, entry in entries.items():
-            result = entry['error'].splitlines()[0][:80] if entry['error'] else 'ok'
+            # a command's last line says why it stopped, its first ones what it started
+            result = entry['error'].splitlines()[-1][:80] if entry['error'] else 'ok'
             rows.append([name, (entry['date'] or '-')[:19], result, (entry['last_success'] or '-')[:19], (entry['elapsed'] or '-').split('.')[0], *([entry.get('size', '-')] if size else [])])
         
         return self._format_table(rows)
@@ -776,7 +783,7 @@ class UsBackupManager:
             return [f'{label} never ran']
         
         if entry.get('error'):
-            return [f'{label} failed: {entry["error"].splitlines()[0]}']
+            return [f'{label} failed: {entry["error"].splitlines()[-1]}']
         
         # entries written before the last success was recorded only have the date of their last run
         last_success = entry.get('last_success') or entry.get('date')
@@ -809,12 +816,12 @@ class UsBackupManager:
     
     async def _measure(self, path: str) -> str:
         try:
-            output = await CmdExec.exec(['du', '-sh', path])
+            output = await CmdExec.exec(['du', '-s', '--block-size=1', path])
         except Exception as e:
             self._logger.warning(f'Failed to measure "{path}": {e}')
             return 'unavailable'
         
-        return output.split()[0]
+        return self._format_size(int(output.split()[0]))
     
     def _get_stats_entry(self, entry: dict) -> dict:
         # entries written by older releases, e.g. by a prune, may lack some fields

@@ -12,7 +12,7 @@ Every run creates a new version. With `format: incremental` (the default for fil
 - Retention policies (last, hourly, daily, weekly, monthly, yearly), per job or per source
 - Replication to another disk, a remote server over SSH, or a deduplicated, encrypted storage (disk, SSH, SFTP, S3)
 - Cron-like schedules, or jobs run by hand
-- `versions`, `restore` and `mount` commands for every storage
+- `versions`, `ls`, `restore` and `mount` commands for every storage
 - Email and Slack reports, a `healthcheck` command for monitoring
 - One YAML config file, checked with `usbackup configtest`
 
@@ -128,7 +128,7 @@ The remote needs `rsync`, and UsBackup has to connect as root there, or file own
 
 ### Deduplicated copies
 
-A deduplicated storage stores unchanged data only once, so many versions take little space. It is also encrypted, so it fits untrusted storage too (a USB disk, a VPS, cloud storage):
+A deduplicated storage keeps unchanged data only once and encrypts everything. Use it to keep many versions, or on storage you don't fully trust (a USB disk, a VPS, cloud storage):
 
 ```yaml
 storages:
@@ -169,7 +169,7 @@ Exit codes: `0` success, `1` a job or a source failed, `2` bad arguments or conf
 
 ## Restoring
 
-Restore with `usbackup restore`, browse with `usbackup mount`. Both only read the storage. Don't change anything inside the storage folders.
+List files with `usbackup ls`, restore with `usbackup restore`, browse with `usbackup mount`. They only read the storage. Don't change anything inside the storage folders.
 
 ```
 usbackup versions --source web1

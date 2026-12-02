@@ -1,6 +1,6 @@
 import os
 import logging
-from usbackup.libraries.snapshot_repository import SnapshotRepository, RepositoryLockedError, Snapshot, BackupSummary
+from usbackup.libraries.snapshot_repository import SnapshotRepository, Snapshot, BackupSummary
 from usbackup.libraries.snapshot_backends import backends, open_repository
 from usbackup.libraries.stream_transform import StreamTransform
 from usbackup.libraries.fs import Fs, Entry
@@ -114,16 +114,7 @@ class HandlerSnapshots:
         if not await self._found():
             return
 
-        repository = self._repository
-
-        for name, action in (('prune', repository.prune), ('check', repository.check)):
-            self._logger.info(f'Running {repository.name} {name} of the handler snapshots')
-
-            try:
-                await action()
-            except RepositoryLockedError as e:
-                # a restore reads the repository, the next run does it instead
-                self._logger.warning(f'Repository is locked, {repository.name} {name} skipped until the next run. {e}')
+        await self._repository.maintain(self._logger, ' of the handler snapshots')
 
     def _transform(self, handler: str, name: str, *, reverse: bool = False) -> StreamTransform:
         # the handler declares the transforms it uses, so the core never knows them

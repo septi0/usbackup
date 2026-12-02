@@ -25,8 +25,8 @@ class CmdExec:
     _ssh_connections: dict[str, HostModel] = {}
     # idle reusable connections close themselves after this many seconds
     _ssh_control_persist: int = 60
-    # longer error output is cut to this many lines
-    _max_error_lines: int = 20
+    # longer error output keeps this many lines from its start and as many from its end
+    _error_lines_kept: int = 10
     # streams read through Python are read in parts of this size
     _read_size: int = 1024 * 1024
     # unreachable hosts fail after 30 s and dead connections are detected within about a minute, instead of hanging
@@ -71,7 +71,8 @@ class CmdExec:
         result = ''
 
         if out:
-            result = out.decode('utf-8').strip()
+            # file names that aren't valid UTF-8 keep their bytes, and passed back to a command they are the same name
+            result = out.decode('utf-8', errors='surrogateescape').strip()
         
         return result
     
@@ -255,9 +256,11 @@ class CmdExec:
         
         lines = message.splitlines()
         
-        # the first lines say what failed, thousands of them (e.g. rsync file errors) would bloat stats, logs and reports
-        if len(lines) > cls._max_error_lines:
-            message = '\n'.join([*lines[:cls._max_error_lines], f'... ({len(lines) - cls._max_error_lines} more lines)'])
+        # the first lines say what started, the last ones why it stopped, thousands of them (e.g. rsync file errors) would bloat stats, logs and reports
+        kept = cls._error_lines_kept
+
+        if len(lines) > 2 * kept:
+            message = '\n'.join([*lines[:kept], f'... ({len(lines) - 2 * kept} more lines)', *lines[-kept:]])
         
         return message
     
@@ -305,12 +308,9 @@ class CmdExec:
         if not cmd or not host:
             raise CmdExecError("Command or host not specified")
 
-        if host.password:
-            logging.warning('Using password in plain is insecure. Consider using ssh keys instead')
-        
         cmd_prefix, ssh_opts = cls.gen_ssh_opts(host, reuse=reuse)
         
-        return [*cmd_prefix, 'ssh', *ssh_opts, cls._gen_ssh_remote(host), 'exec', shlex.join(cmd)]
+        return [*cmd_prefix, 'ssh', *ssh_opts, cls.gen_ssh_remote(host), 'exec', shlex.join(cmd)]
     
     @classmethod
     def gen_ssh_opts(cls, host: HostModel, *, reuse: bool = False) -> tuple[list, list]:
@@ -384,7 +384,7 @@ class CmdExec:
                 continue
             
             try:
-                await cls.exec(['ssh', '-o', f'ControlPath={control_path}', '-O', 'exit', cls._gen_ssh_remote(host)])
+                await cls.exec(['ssh', '-o', f'ControlPath={control_path}', '-O', 'exit', cls.gen_ssh_remote(host)])
             except CmdExecProcessError as e:
                 logging.debug(f'Failed to close ssh connection {control_path}: {e}')
     
@@ -402,7 +402,7 @@ class CmdExec:
         return control_path
     
     @classmethod
-    def _gen_ssh_remote(cls, host: HostModel) -> str:
+    def gen_ssh_remote(cls, host: HostModel) -> str:
         if host.user is not None:
             return f"{host.user}@{host.host}"
             

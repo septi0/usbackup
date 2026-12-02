@@ -76,7 +76,7 @@ class JobService:
         await self._cleanup.retry_abandoned()
         
         if self._pre_run_cmd:
-            self._logger.info(f"Running pre run command")
+            self._logger.info("Running pre run command")
         
             try:
                 await CmdExec.exec(self._pre_run_cmd)
@@ -91,19 +91,17 @@ class JobService:
             for source in self._sources:
                 tasks.append(asyncio.create_task(self._semaphore_task_runner(source, semaphore), name=source.name))
         
-            # wait for all tasks to finish
             await asyncio.gather(*tasks, return_exceptions=True)
                 
             for task in tasks:
                 if isinstance(task.exception(), Exception):
-                    try: raise task.exception()
-                    except Exception as e: self._logger.exception(e)
+                    self._logger.error(task.exception(), exc_info=task.exception())
                 else:
                     results.append(task.result())
         
         # runs even after a failed pre run command, since it usually undoes what the pre run command did
         if self._post_run_cmd:
-            self._logger.info(f"Running post run command")
+            self._logger.info("Running post run command")
             
             try:
                 await CmdExec.exec(self._post_run_cmd)
@@ -118,7 +116,6 @@ class JobService:
                 
         self._logger.info(f'{self._type.capitalize()} job "{self._name}" finished at {finish_time}. Elapsed time: {elapsed_s:.2f} seconds')
         
-        # handle reporting
         await self._notifier.notify(results, elapsed=elapsed, errors=errors)
         
         # sources whose task crashed have no result, so they count as failed too
@@ -137,11 +134,11 @@ class JobService:
         errors = []
         
         for source in self._sources:
-            logger = self._logger.getChild(source.name)
+            logger = self._logger.getChild(self._name).getChild(source.name)
             retention_policy = self._sources_retention_policy.get(source.name, self._retention_policy)
             
             if not retention_policy:
-                logger.info(f'No retention policy. Nothing to prune')
+                logger.info('No retention policy. Nothing to prune')
                 continue
             
             context = self._context_factory(source, logger)
@@ -157,10 +154,9 @@ class JobService:
     
     async def _semaphore_task_runner(self, source: SourceModel, semaphore: asyncio.Semaphore) -> ResultModel:
         async with semaphore:
-            logger = self._logger.getChild(source.name)
+            logger = self._logger.getChild(self._name).getChild(source.name)
             
             log_stream = io.StringIO()
-            # bind stream to logger
             stream_handler = logging.StreamHandler(log_stream)
             stream_handler.setFormatter(NoExceptionFormatter('%(asctime)s - %(message)s'))
             
@@ -227,10 +223,6 @@ class JobService:
         # manual jobs only run from the command line (run --job)
         if cron_schedule == 'manual':
             return False
-        
-        if not cron_schedule:
-            self._logger.debug(f"Job {self._name} has no cron schedule, running job")
-            return True
         
         schedule = cron_schedule.split()
         

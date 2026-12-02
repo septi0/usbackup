@@ -3,7 +3,7 @@ import struct
 import hashlib
 from typing import Literal
 from pydantic import Field, model_validator
-from usbackup.libraries.cmd_exec import CmdExec
+from usbackup.libraries.cmd_exec import CmdExec, CmdExecProcessError
 from usbackup.libraries.stream_transform import StreamTransform, StreamTransformError
 from usbackup.handlers.backup import HandlerBaseModel, BackupHandler, BackupHandlerError
 
@@ -221,7 +221,6 @@ class ProxmoxVmsHandler(BackupHandler):
             ('compress', '0' if compress == 'none' else compress),
             ('notification-mode', 'legacy-sendmail'),
             'stdout',
-            'quiet',
         ]
         
         if self._bwlimit:
@@ -243,5 +242,14 @@ class ProxmoxVmsHandler(BackupHandler):
 
         self._logger.info(f'Streaming vzdump for VM {vm} from "{self._host}"')
 
-        # the per-backup fields of the archive's headers are blanked where the dump is deduplicated
-        await self._writer.stream(['vzdump', str(vm), *cmd_options], file_name, transform='vma')
+        try:
+            # the per-backup fields of the archive's headers are blanked where the dump is deduplicated
+            await self._writer.stream(['vzdump', str(vm), *cmd_options], file_name, transform='vma')
+        except CmdExecProcessError as e:
+            # vzdump logs its progress too, its last ERROR: line says why it failed
+            errors = [line.removeprefix('ERROR: ') for line in str(e).splitlines() if line.startswith('ERROR: ')]
+
+            if not errors:
+                raise
+
+            raise BackupHandlerError(errors[-1]) from e

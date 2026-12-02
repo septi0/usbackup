@@ -238,8 +238,7 @@ class Restic(SnapshotRepository):
         if self._location.protocol in ('ssh', 'sftp'):
             # restic starts ssh itself, with our usual ssh options
             cmd_prefix, ssh_opts = CmdExec.gen_ssh_opts(host)
-            remote = f'{host.user}@{host.host}' if host.user else host.host
-            options += ['-o', f'sftp.command={shlex.join([*cmd_prefix, "ssh", *ssh_opts, remote, "-s", "sftp"])}']
+            options += ['-o', f'sftp.command={shlex.join([*cmd_prefix, "ssh", *ssh_opts, CmdExec.gen_ssh_remote(host), "-s", "sftp"])}']
 
         if self._location.params.get('region'):
             options += ['-o', f's3.region={self._location.params["region"]}']

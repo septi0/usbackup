@@ -7,6 +7,7 @@ User-visible changes per release. Read the "Upgrading" notes before updating a r
 Upgrading:
 
 - Backup handlers written outside UsBackup that back up items (like VMs or datasets) can name their files with the `item_file()` and `file_item()` class methods, so `--path` takes the item's name. See "Handlers are plugins" in CONTRIBUTING.md.
+- Backup handlers written outside UsBackup: the writer's `stream()` and `copy_file()` no longer take `incremental`.
 
 Added:
 
@@ -20,6 +21,20 @@ Changed:
 
 - `versions` picks `--storage` like `restore`: the one storage the source is backed up to, or without `--source`, the only storage of the config.
 - "Running cleanup jobs" is logged at `--log-level DEBUG` only.
+- rsync's list of copied files is only collected at `--log-level DEBUG`, which saves memory on large copies.
+- A long error keeps its first and last 10 lines instead of the first 20, so the reason a command stopped (like vzdump's `ERROR:` line) is no longer cut. `stats` and `healthcheck` show its last line.
+- `restore`, `ls`, `mount` and `versions` without `--storage` say when no job backs up the source, instead of asking for `--storage`.
+- Log lines of a source also name its job (`nightly.web` instead of `web`).
+- `zfs_datasets` with `format: full` names its temporary snapshot `usbackup-full-ID-VERSION`, like the incremental ones, instead of `backup-UUID`.
+- `aiohttp` is no longer a dependency: `unifi` uses the same HTTP client as `slack`, and gives up after 30 s without an answer.
+- `stats --size` shows sizes like `ls` (`1.2 GiB` instead of `1.2G`).
+- Sources and storages with `auth_secret` no longer log a password warning for every SSH command.
+
+Fixed:
+
+- `ls` and `restore` on plain storages failed on file and folder names that aren't valid UTF-8. `ls` prints them as their bytes.
+- A failed `proxmox_vms` backup says why (vzdump's `ERROR:` line, like `Backup of VM 100 failed - ...`), instead of only its exit code.
+- Two jobs running the same source at the same time no longer mix their lines into each other's report.
 
 ## 4.2.0
 

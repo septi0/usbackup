@@ -6,6 +6,7 @@ from usbackup.libraries.cleanup_queue import CleanupQueue
 from usbackup.libraries.fs import Entry
 from usbackup.models.version import BackupVersionModel
 from usbackup.models.retention_policy import RetentionPolicyModel
+from usbackup.models.result import ResultModel
 from usbackup.services.context import ContextService
 from usbackup.handlers import dynamic_loader
 from usbackup.exceptions import UsBackupRuntimeError
@@ -32,14 +33,14 @@ class Runner:
         versions = await self._context.get_versions()
         
         if not versions:
-            self._logger.info(f'No backup versions found. Nothing to prune')
+            self._logger.info('No backup versions found. Nothing to prune')
             return 0
         
         protected = self._get_protected_versions(versions)
         versions_cnt = len(protected)
         
         if not versions_cnt:
-            raise UsBackupRuntimeError(f'No protected versions generated. Pruning not possible')
+            raise UsBackupRuntimeError('No protected versions generated. Pruning not possible')
         
         # exclude protected versions from the list
         prune = [version for version in versions if version.version not in protected]
@@ -159,6 +160,33 @@ class Runner:
             # a handler that isn't installed anymore has no item names, its files are still found by their own
             return None
     
+    async def _finish(self, kind: str, version: BackupVersionModel, run_time: datetime.datetime, error: Exception | None) -> ResultModel:
+        # the version is marked complete before pruning, so a pruning failure never hides it from replication
+        steps = [
+            (self._context.mark_complete, f'Failed to mark version "{version}" as complete'),
+            (self.apply_retention_policy, 'Failed to apply retention policy'),
+            (self._context.maintain, 'Failed to maintain the destination'),
+        ]
+
+        for step, failure in steps:
+            if error:
+                break
+
+            try:
+                await step()
+            except Exception as e:
+                self._logger.exception(f'{failure}. {e}')
+                error = e
+
+        await self._release_lock()
+
+        finish_time = datetime.datetime.now()
+        elapsed = finish_time - run_time
+
+        self._logger.info(f'{kind} finished at {finish_time}. Elapsed time: {elapsed.total_seconds():.2f} seconds')
+
+        return ResultModel(self._context, error=error, elapsed=elapsed)
+    
     async def _acquire_lock(self) -> bool:
         holder = f'{self._cleanup.claim()}/{self._id}'
         
@@ -215,7 +243,7 @@ class Runner:
         self._cleanup.pop(f'remove_inconsistent_version_{self._id}')
     
     async def _remove_inconsistent_version(self, version: BackupVersionModel) -> None:
-        self._logger.warning(f'Deleting inconsistent version')
+        self._logger.warning('Deleting inconsistent version')
 
         try:
             await self._context.remove_version(version)

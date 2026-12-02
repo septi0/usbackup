@@ -6,7 +6,7 @@ __all__ = ['PruneRunner']
 class PruneRunner(Runner):
     async def run(self, *, dry_run: bool = False) -> None:
         if not await self._context.destination_exists():
-            self._logger.info(f'No backup versions found. Nothing to prune')
+            self._logger.info('No backup versions found. Nothing to prune')
             return
         
         # a dry run only reads the versions, so it never waits for or blocks a running backup
@@ -15,7 +15,7 @@ class PruneRunner(Runner):
             return
         
         if not await self._acquire_lock():
-            raise UsBackupRuntimeError(f'Backup already running')
+            raise UsBackupRuntimeError('Backup already running')
         
         try:
             await self.apply_retention_policy()
