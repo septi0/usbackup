@@ -2,7 +2,7 @@
 
 User-visible changes per release. Read the "Upgrading" notes before updating a running setup.
 
-## Unreleased
+## 4.3.0
 
 Upgrading:
 
