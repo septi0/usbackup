@@ -2,6 +2,10 @@
 
 Bug reports and ideas are welcome as [GitHub issues](https://github.com/septi0/usbackup/issues). Small fixes can go straight to a pull request. For anything bigger, open an issue first to agree on the approach.
 
+## Overview
+
+UsBackup runs on a backup server and pulls data from the hosts over SSH, or a device's own protocol (UniFi, FTP). A job backs up its sources to a storage, or replicates their latest versions to another storage, on a schedule (`usbackup daemon`) or by hand. Each source has handlers, plugins that each back up one kind of data, and every run makes a version of the source, named by its date. A storage keeps versions as a folder per version (`plain`) or in a repository per source (`deduplicated`), and the runners reach it only through its context. Run results go to a small datastore that `stats` and `healthcheck` read. The [README](README.md) covers features and use.
+
 ## Principles
 
 - **Useful.** Every feature solves a real problem for someone running backups. One whose value isn't clear isn't added.
@@ -69,9 +73,14 @@ A backup handler gets two objects and does everything through them:
   - `previous_files()` lists the previous version's files, `version` and `previous_version` give the names.
   - `id` is a short id of the handler's data on that storage, the same in every run. The handler names what it keeps on the host with it (`zfs_datasets` bookmarks).
 
-A source takes each handler once, so a handler owns its part of the version. Several things of one kind are options of one handler (a list, like `commands`), never repeated handlers. A handler that backs up several things of one kind (datasets, VMs) picks them with `self._select(items, limit, exclude, what)`, and names their files with its class method `item_file(item)`. Its `file_item(name)` turns a stored file name back into the item, so `restore` and `ls` take `--path 100` for a VM. A failed command, on the host or in the writer, raises `CmdExecProcessError`: a handler catches it only to say what failed, and raises `BackupHandlerError` (`NotificationHandlerError` for notifications) for its own failures.
+Rules for a backup handler:
 
-A handler never sees paths of the storage, `Fs`, `FsTransfer`, the cleanup queue or a `SnapshotRepository`. Its own transforms derive from `StreamTransform`. Notification handlers have no host and nothing to clean up: they use `CmdExec` (commands on the backup server) and `arequest` (HTTP).
+- A source takes each handler once, so a handler owns its part of the version. Several things of one kind are options of one handler (a list, like `commands`), never repeated handlers.
+- A handler that backs up several things of one kind (datasets, VMs) picks them with `self._select(items, limit, exclude, what)`, and names their files with its class method `item_file(item)`. Its `file_item(name)` turns a stored file name back into the item, so `restore` and `ls` take `--path 100` for a VM.
+- A failed command, on the host or in the writer, raises `CmdExecProcessError`. A handler catches it only to say what failed, and raises `BackupHandlerError` (`NotificationHandlerError` for notifications) for its own failures.
+- A handler never sees paths of the storage, `Fs`, `FsTransfer`, the cleanup queue or a `SnapshotRepository`. Its own transforms derive from `StreamTransform`.
+
+Notification handlers have no host and nothing to clean up: they use `CmdExec` (commands on the backup server) and `arequest` (HTTP).
 
 The core never knows the handlers. It loads them by name and only calls what every handler has (`backup()`, `notify()`, `required_tools()`, `deduplicated`, `transforms`, `item_file()`, `file_item()`). No handler names or handler-specific conditions in the core (`if handler == 'files'`), and no library written for one handler. "Another handler may need it later" is no reason to move handler code into the core.
 
@@ -79,17 +88,40 @@ Handlers outside the project build on these capabilities: keep them small, and c
 
 ## How a backup run works
 
-For each source, a run takes a lock on `<storage>/<source>/`, creates an empty version folder, lets the handlers fill it, then points `latest` at it and applies retention (`BackupRunner`). On failure the version is removed. `PlainContextService.writer()` gives each handler the writer of its part, which prepares its folder. With `incremental=True` it hard-links data identical to the previous version's: rsync's `link-dest` for trees, a comparison for files (sizes first, stopping at the first difference). A handler that hard-links offers it as a choice of its `format` (`incremental` or `full`, like `files` and `ftp`), never silently.
+A backup run of one source (`BackupRunner`):
 
-A handler can have a `format` of its own. One that can store deduplicated overrides `deduplicated` in its model and answers it from its config (`proxmox_vms`: `format: deduplicated`). `PlainContextService.writer()` then gives it a `DeduplicatedVersionWriter` (`services/version_writer.py`), which writes into `<source>/repositories/<backend>/`: one snapshot per file, dated like the version and tagged `handler=<name>`. The version folder still holds the plain handlers' data and is the complete marker `latest` points to. `HandlerSnapshots` keeps the snapshots with their version: a failed run, retention and replication handle both together, and replicas get them with `restic copy`. The repository finds unchanged data itself, and these handlers get no previous version. A handler lists its stream transforms in `transforms` (for example `VmaHeaders` in `proxmox_vms.py`) and asks its writer for one by name. The name is kept as a tag, and restore finds the transform again through the handler.
+1. Takes a lock on `<storage>/<source>/`.
+2. Creates an empty version folder.
+3. Gives each handler the writer of its part (`PlainContextService.writer()`), and the handlers fill it.
+4. Points `latest` at the version and applies retention.
 
-Anything to undo (a lock, a half-written version, a ZFS snapshot on a host through `SourceHost.cleanup()`) is queued in the cleanup queue first. It runs at exit, and after a crash at the next start.
+On failure the version is removed. Anything to undo (a lock, a half-written version, a ZFS snapshot on a host through `SourceHost.cleanup()`) is queued in the cleanup queue first. It runs at exit, and after a crash at the next start.
 
 Replication works the same way: the latest version of a plain local storage is copied to another storage, under the same version name.
 
+### Hard links
+
+The writer prepares the handler's folder. With `incremental=True` it hard-links data identical to the previous version's: rsync's `link-dest` for trees, a comparison for files (sizes first, stopping at the first difference). A handler that hard-links offers it as a choice of its `format` (`incremental` or `full`, like `files` and `ftp`), never silently.
+
+### Deduplicated handlers
+
+A handler can have a `format` of its own. One that can store deduplicated overrides `deduplicated` in its model and answers it from its config (`proxmox_vms`: `format: deduplicated`). Then:
+
+- `PlainContextService.writer()` gives it a `DeduplicatedVersionWriter` (`services/version_writer.py`), which writes into `<source>/repositories/<backend>/`: one snapshot per file, dated like the version and tagged `handler=<name>`.
+- The version folder still holds the plain handlers' data and is the complete marker `latest` points to.
+- `HandlerSnapshots` keeps the snapshots with their version: a failed run, retention and replication handle both together, and replicas get them with `restic copy`.
+- The repository finds unchanged data itself, and these handlers get no previous version.
+- A handler lists its stream transforms in `transforms` (for example `VmaHeaders` in `proxmox_vms.py`) and asks its writer for one by name. The name is kept as a tag, and restore finds the transform again through the handler.
+
+### Storage formats
+
 A storage's `format` picks its context class, a subclass of `ContextService`: `PlainContextService` for version folders, `DeduplicatedContextService` for snapshots. The context lists, writes, removes, restores and mounts versions, so runners and commands never check the format. A new format is a context class, an entry in `services/context_factory.py`, and its value and rules in `StorageModel`. It must list versions and restore at least.
 
-On a deduplicated storage, each source has its own repository in `<source>/repositories/<backend>/`, versions are snapshots dated like the version they copy, and the lock lives on the backup server. The context only talks to a `SnapshotRepository`. Restic is one backend (`libraries/restic.py`). A new backend is a `SnapshotRepository` subclass and an entry in `libraries/snapshot_backends.py`. A backend recognises its own repository with its own tool, only its own "not found" may lead to creating one, and a source stays on the backend it started with.
+On a deduplicated storage:
+
+- Each source has its own repository in `<source>/repositories/<backend>/`, versions are snapshots dated like the version they copy, and the lock lives on the backup server.
+- The context only talks to a `SnapshotRepository`. Restic is one backend (`libraries/restic.py`). A new backend is a `SnapshotRepository` subclass and an entry in `libraries/snapshot_backends.py`.
+- A backend recognises its own repository with its own tool, only its own "not found" may lead to creating one, and a source stays on the backend it started with.
 
 ## Conventions
 
@@ -120,6 +152,18 @@ On a deduplicated storage, each source has its own repository in `<source>/repos
 - Restic retries S3 errors (wrong keys, a missing bucket without `s3.region`) for about 15 minutes. With `s3.region`, a missing bucket reads as "repository does not exist" (exit code 10) and `restic init` would create it. `Fs.exists` checks the bucket first (HeadBucket).
 - A storage folder or bucket is never created, only the source folders inside it. An unmounted disk then fails the run instead of filling the system disk.
 - The daemon and a manual `run` can work on the same storage at once. The per-source lock keeps them apart, and every write to a source folder happens under it.
+
+## Deliberate limits
+
+These are design decisions, not missing features. Open an issue before changing them:
+
+- No web UI or API. The command line, reports and `healthcheck` are the interface.
+- Backups go to plain local storages only. Remote and deduplicated storages receive replicas.
+- One format per handler: a handler's data is stored one way, never a combination (incremental and deduplicated).
+- No backup engine of our own. Hard links, ZFS streams and restic do the storing, UsBackup drives them.
+- No feature built on one tool's specifics, like a check only restic can do. A feature works on plain and deduplicated storages alike, or isn't added.
+- `pre_run_cmd` and `post_run_cmd` are per job, not per source.
+- Free space and disk health are left to the monitoring system.
 
 ## Releases
 
