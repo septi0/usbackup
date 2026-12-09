@@ -264,9 +264,8 @@ class UsBackupManager:
         return sys.prefix != getattr(sys, 'base_prefix', sys.prefix)
         
     def _get_datastore_filepath(self) -> str:
-        if self._is_venv():
-            filepath = os.path.join(sys.prefix, 'var', 'data.db')
-        elif os.getuid() == 0:
+        # not in the venv, which is rebuilt on Python upgrades
+        if os.getuid() == 0:
             filepath = '/var/lib/usbackup/data.db'
         else:
             filepath = os.path.expanduser('~/.usbackup/data.db')
