@@ -1,5 +1,4 @@
 import os
-import sys
 import fcntl
 import logging
 import signal
@@ -251,22 +250,17 @@ class UsBackupManager:
     
     def _configure_repositories(self) -> None:
         # the cache only speeds up runs and is rebuilt from the repository, the locks live next to it
-        if self._is_venv():
-            base_dir = os.path.join(sys.prefix, 'var', 'cache')
-        elif os.getuid() == 0:
+        if os.getuid() == 0:
             base_dir = '/var/cache/usbackup'
         else:
             base_dir = os.path.expanduser('~/.cache/usbackup')
         
         SnapshotRepository.configure(cache_dir=base_dir, lock_dir=os.path.join(base_dir, 'locks'), run_dir=os.path.dirname(self._get_ssh_control_dir()))
     
-    def _is_venv(self) -> bool:
-        return sys.prefix != getattr(sys, 'base_prefix', sys.prefix)
-        
     def _get_datastore_filepath(self) -> str:
         # not in the venv, which is rebuilt on Python upgrades
         if os.getuid() == 0:
-            filepath = '/var/lib/usbackup/data.db'
+            filepath = '/var/opt/usbackup/data.db'
         else:
             filepath = os.path.expanduser('~/.usbackup/data.db')
 

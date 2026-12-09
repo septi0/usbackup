@@ -6,7 +6,8 @@ User-visible changes per release. Read the "Upgrading" notes before updating a r
 
 Upgrading:
 
-- The datastore (backup and replication results for `stats` and `healthcheck`, run times and pending cleanups) moved out of the virtualenv to `/var/lib/usbackup` when running as root, otherwise `~/.usbackup`, so rebuilding the virtualenv no longer loses it. Before updating an install in a virtualenv, copy `<venv>/var/data.db` to the new folder and keep the folder readable by its owner only (`mkdir -m 700`), or `stats` and `healthcheck` stay empty until each job has run again.
+- The datastore (backup and replication results for `stats` and `healthcheck`, run times and pending cleanups) moved out of the virtualenv to `/var/opt/usbackup` when running as root, otherwise `~/.usbackup`, so rebuilding the virtualenv no longer loses it. Before updating an install in a virtualenv, copy `<venv>/var/data.db` to the new folder and keep the folder readable by its owner only (`mkdir -m 700`), or `stats` and `healthcheck` stay empty until each job has run again.
+- The restic cache is no longer kept in the virtualenv: it is in `/var/cache/usbackup` when running as root, otherwise `~/.cache/usbackup`, and rebuilds itself. The old `<venv>/var/cache` can be deleted.
 
 ## 4.3.0
 
