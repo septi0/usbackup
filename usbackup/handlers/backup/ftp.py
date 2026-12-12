@@ -45,13 +45,12 @@ class FtpHandlerModel(HandlerBaseModel):
         return server
 
     @model_validator(mode='after')
-    @classmethod
-    def validate_after(cls, values):
+    def validate_after(self):
         # it has a default, so only a value set in the config can be a mistake
-        if 'tls_mode' in values.model_fields_set and not values.tls:
+        if 'tls_mode' in self.model_fields_set and not self.tls:
             raise ValueError('"tls_mode" only applies with "tls: true"')
 
-        return values
+        return self
 
 
 # ftps the way vsftpd and pure-ftpd expect it, in both tls modes: the server starts tls on a data connection only after the transfer command, so the handshake goes after it

@@ -11,9 +11,8 @@ class RetentionPolicyModel(BaseModel):
     model_config = ConfigDict(extra='forbid')
     
     @model_validator(mode='after')
-    @classmethod
-    def validate_after(cls, values):
-        if all(getattr(values, field) is None for field in cls.model_fields):
-            raise ValueError(f'Retention policy must define at least one of: {", ".join(cls.model_fields)}')
+    def validate_after(self):
+        if all(getattr(self, field) is None for field in type(self).model_fields):
+            raise ValueError(f'Retention policy must define at least one of: {", ".join(type(self).model_fields)}')
         
-        return values
+        return self

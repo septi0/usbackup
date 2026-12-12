@@ -28,13 +28,12 @@ class FilesHandlerModel(HandlerBaseModel):
         return limit
 
     @model_validator(mode='after')
-    @classmethod
-    def validate_after(cls, values):
+    def validate_after(self):
         # the archive is a tar stream, which nothing slows down
-        if values.format == 'archive' and values.bwlimit:
+        if self.format == 'archive' and self.bwlimit:
             raise ValueError('"bwlimit" only applies to the incremental and full formats')
         
-        return values
+        return self
 
 
 class FilesHandler(BackupHandler):

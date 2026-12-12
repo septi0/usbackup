@@ -29,22 +29,21 @@ class UsBackupModel(BaseModel):
         return parsed_notifiers
     
     @model_validator(mode='after')
-    @classmethod
-    def validate_after(cls, values):
-        host_names = [source.name for source in values.sources]
+    def validate_after(self):
+        host_names = [source.name for source in self.sources]
         if len(host_names) != len(set(host_names)):
             raise ValueError('Source names must be unique')
         
-        storage_names = [storage.name for storage in values.storages]
+        storage_names = [storage.name for storage in self.storages]
         if len(storage_names) != len(set(storage_names)):
             raise ValueError('Storage names must be unique')
         
-        job_names = [job.name for job in values.jobs]
+        job_names = [job.name for job in self.jobs]
         if len(job_names) != len(set(job_names)):
             raise ValueError('Job names must be unique')
             
         # ensure that jobs reference existing storages and sources, so typos are reported by configtest
-        for job in values.jobs:
+        for job in self.jobs:
             if job.dest not in storage_names:
                 raise ValueError(f'Job "{job.name}" references inexistent destination storage "{job.dest}"')
 
@@ -60,8 +59,8 @@ class UsBackupModel(BaseModel):
                 raise ValueError(f'Job "{job.name}" sources retention policy references inexistent sources: {", ".join(unknown_sources)}')
         
         # ensure that remote and deduplicated storages are only used as replication destinations
-        storages = {storage.name: storage for storage in values.storages}
-        for job in values.jobs:
+        storages = {storage.name: storage for storage in self.storages}
+        for job in self.jobs:
             dest = storages.get(job.dest)
             if job.type == 'backup' and dest and not (dest.path.is_local and dest.format == 'plain'):
                 raise ValueError(f'Job "{job.name}" backs up to storage "{job.dest}". Backups need a plain local storage, the others can only be used as replication destinations')
@@ -71,10 +70,10 @@ class UsBackupModel(BaseModel):
                 raise ValueError(f'Job "{job.name}" replicates from storage "{job.replicate}". Replication sources must be plain local storages')
         
         # backups and replicas of one source in one storage would share its folder, and the jobs would prune each other's versions
-        backed_up = {(job.dest, source.name) for job in values.jobs if job.type == 'backup' for source in job.select_sources(values.sources)}
-        for job in [job for job in values.jobs if job.type == 'replication']:
-            shared = [source.name for source in job.select_sources(values.sources) if (job.dest, source.name) in backed_up]
+        backed_up = {(job.dest, source.name) for job in self.jobs if job.type == 'backup' for source in job.select_sources(self.sources)}
+        for job in [job for job in self.jobs if job.type == 'replication']:
+            shared = [source.name for source in job.select_sources(self.sources) if (job.dest, source.name) in backed_up]
             if shared:
                 raise ValueError(f'Job "{job.name}" replicates into storage "{job.dest}" sources that are also backed up there: {", ".join(shared)}. Use another storage for the replicas')
         
-        return values
+        return self

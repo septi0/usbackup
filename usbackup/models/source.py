@@ -53,12 +53,11 @@ class SourceModel(BaseModel):
         return parsed_values
     
     @model_validator(mode='after')
-    @classmethod
-    def validate_after(cls, values):
-        if values.auth_secret:
-            if values.host.local:
-                raise ValueError(f'Source "{values.name}": "auth_secret" only applies to remote hosts')
+    def validate_after(self):
+        if self.auth_secret:
+            if self.host.local:
+                raise ValueError(f'Source "{self.name}": "auth_secret" only applies to remote hosts')
             
-            values.host.password = values.auth_secret
+            self.host.password = self.auth_secret
         
-        return values
+        return self

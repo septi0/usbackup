@@ -35,11 +35,24 @@ venv/bin/python run.py --config test.yml configtest
 venv/bin/python run.py --config test.yml --log-level DEBUG run --job <name>
 ```
 
-Inside a virtualenv, the datastore (stats and the cleanup queue) lives in `venv/var/`.
+The datastore (stats and the cleanup queue) lives in `~/.usbackup`, or in `/var/opt/usbackup` when running as root.
 
 ## Testing
 
-There's no test suite yet. Test by hand on scratch data, never against real backups or a real config.
+`tests/` holds unit tests (pytest) for the parts that don't need a host or a storage: retention, the VM dump transform, zfs chains, config validation, picking a version, job schedules. Run them after every change:
+
+```
+venv/bin/pip install -r requirements-dev.txt
+venv/bin/python -m pytest tests
+```
+
+If your Python can't install the pinned dependencies, run them in a container instead (Docker or Podman):
+
+```
+podman run --rm --security-opt label=disable -v "$PWD":/src:ro -w /src docker.io/library/python:3.11-slim sh -c 'pip install -q -r requirements-dev.txt && python -m pytest -q -p no:cacheprovider tests'
+```
+
+A new pure function or validation rule gets a test, with made-up names and data (`example.com`, `192.0.2.10`). Everything else is tested by hand on scratch data, never against real backups or a real config.
 
 - Use a throwaway config and storage folders, and check the result on disk: `diff -r` for content, `stat` for hard links, `du` for sparse files.
 - For SSH, run a throwaway `sshd` on `127.0.0.2`. Only `localhost`, `127.0.0.1` and the machine's own hostname count as local, so `127.0.0.2` behaves like a remote.

@@ -28,26 +28,25 @@ class StorageModel(BaseModel):
         return tools
 
     @model_validator(mode='after')
-    @classmethod
-    def validate_after(cls, values):
-        if values.auth_secret:
-            if values.path.is_local:
-                raise ValueError(f'Storage "{values.name}": "auth_secret" only applies to remote storages')
+    def validate_after(self):
+        if self.auth_secret:
+            if self.path.is_local:
+                raise ValueError(f'Storage "{self.name}": "auth_secret" only applies to remote storages')
 
-            values.path.host.password = values.auth_secret
+            self.path.host.password = self.auth_secret
 
         # s3 keys work as a pair, a key id without its secret (or the other way around) can never log in
-        if values.path.protocol == 's3' and bool(values.path.host.user) != bool(values.auth_secret):
-            raise ValueError(f'Storage "{values.name}": the access key id (user in the path) and "auth_secret" must be set together')
+        if self.path.protocol == 's3' and bool(self.path.host.user) != bool(self.auth_secret):
+            raise ValueError(f'Storage "{self.name}": the access key id (user in the path) and "auth_secret" must be set together')
 
         # plain versions are folders of files, which need a filesystem with a shell (rsync, hard links, symlinks)
-        if values.format == 'plain' and values.path.protocol in ('sftp', 's3'):
-            raise ValueError(f'Storage "{values.name}": {values.path.protocol}:// storages need "format: deduplicated"')
+        if self.format == 'plain' and self.path.protocol in ('sftp', 's3'):
+            raise ValueError(f'Storage "{self.name}": {self.path.protocol}:// storages need "format: deduplicated"')
 
-        if values.format == 'deduplicated' and not values.encryption_password:
-            raise ValueError(f'Storage "{values.name}": deduplicated storages need an "encryption_password"')
+        if self.format == 'deduplicated' and not self.encryption_password:
+            raise ValueError(f'Storage "{self.name}": deduplicated storages need an "encryption_password"')
 
-        if values.format == 'plain' and values.encryption_password:
-            raise ValueError(f'Storage "{values.name}": "encryption_password" only applies to deduplicated storages')
+        if self.format == 'plain' and self.encryption_password:
+            raise ValueError(f'Storage "{self.name}": "encryption_password" only applies to deduplicated storages')
 
-        return values
+        return self

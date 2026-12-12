@@ -41,24 +41,23 @@ class PathModel(BaseModel):
         return parsed_values
     
     @model_validator(mode='after')
-    @classmethod
-    def validate_after(cls, values):
-        if values.protocol is None:
-            values.protocol = "local_fs" if values.host.local else "ssh"
+    def validate_after(self):
+        if self.protocol is None:
+            self.protocol = "local_fs" if self.host.local else "ssh"
             
-        if values.is_local and not values.host.local:
-            raise ValueError(f'The "{values.protocol}" protocol can only be used with local host')
+        if self.is_local and not self.host.local:
+            raise ValueError(f'The "{self.protocol}" protocol can only be used with local host')
         
-        if not values.is_local and values.host.local:
-            raise ValueError(f'The "{values.protocol}" protocol cannot be used with local host')
+        if not self.is_local and self.host.local:
+            raise ValueError(f'The "{self.protocol}" protocol cannot be used with local host')
         
         # only an s3 location takes a parameter, any other is a typo
-        unknown_params = set(values.params) - ({'region'} if values.protocol == 's3' else set())
+        unknown_params = set(self.params) - ({'region'} if self.protocol == 's3' else set())
 
         if unknown_params:
-            raise ValueError(f'Unknown path parameters for "{values.protocol}": {", ".join(sorted(unknown_params))}')
+            raise ValueError(f'Unknown path parameters for "{self.protocol}": {", ".join(sorted(unknown_params))}')
 
-        return values
+        return self
 
     @property
     def is_local(self) -> bool:

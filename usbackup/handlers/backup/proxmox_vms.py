@@ -20,19 +20,18 @@ class ProxmoxVmsHandlerModel(HandlerBaseModel):
     fleecing: str | None = Field(None, pattern=r'^[A-Za-z][A-Za-z0-9._-]*$')
 
     @model_validator(mode='after')
-    @classmethod
-    def validate_after(cls, values):
+    def validate_after(self):
         # a compressed dump changes completely with every change, so a deduplicated one is never compressed
-        if values.format == 'deduplicated':
+        if self.format == 'deduplicated':
             for option in ('compress', 'zstd_threads'):
-                if option in values.model_fields_set:
+                if option in self.model_fields_set:
                     raise ValueError(f'"{option}" doesn\'t apply with "format: deduplicated", dumps are stored uncompressed')
 
         # it has a default, so only a value set in the config can be a mistake
-        if 'zstd_threads' in values.model_fields_set and values.compress != 'zstd':
+        if 'zstd_threads' in self.model_fields_set and self.compress != 'zstd':
             raise ValueError('"zstd_threads" only applies with "compress: zstd"')
 
-        return values
+        return self
 
     @property
     def deduplicated(self) -> bool:

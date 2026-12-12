@@ -84,24 +84,23 @@ class JobModel(BaseModel):
         return sources_retention_policy
     
     @model_validator(mode='after')
-    @classmethod
-    def validate_after(cls, values):
-        if values.type == 'replication':
-            if not values.replicate:
+    def validate_after(self):
+        if self.type == 'replication':
+            if not self.replicate:
                 raise ValueError('For "replication" type jobs, the "replicate" field is mandatory (it should contain the name of a storage)')
             
-            if values.replicate == values.dest:
+            if self.replicate == self.dest:
                 raise ValueError('Replication job cannot replicate to the same storage as the source')
-        elif values.bwlimit:
+        elif self.bwlimit:
             raise ValueError('"bwlimit" only applies to replication jobs, backups set it on their handlers')
         
-        excluded_sources = [name for name in values.sources_retention_policy if name in values.exclude]
+        excluded_sources = [name for name in self.sources_retention_policy if name in self.exclude]
         if excluded_sources:
             raise ValueError(f'Sources retention policy references sources excluded from the job: {", ".join(excluded_sources)}')
         
-        if values.limit:
-            unlisted_sources = [name for name in values.sources_retention_policy if name not in values.limit]
+        if self.limit:
+            unlisted_sources = [name for name in self.sources_retention_policy if name not in self.limit]
             if unlisted_sources:
                 raise ValueError(f'Sources retention policy references sources missing from the job limit list: {", ".join(unlisted_sources)}')
         
-        return values
+        return self
