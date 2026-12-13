@@ -143,6 +143,7 @@ class HandlerSnapshots:
             for backend in backends['deduplicated']:
                 backend.check_requirements()
 
-            self._repository, self._exists = await open_repository('deduplicated', self._container, self._password, self._source)
+            self._repository, snapshots = await open_repository('deduplicated', self._container, self._password, self._source)
+            self._exists = snapshots is not None
 
         return self._repository

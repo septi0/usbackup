@@ -16,6 +16,7 @@ UsBackup runs on a backup server and pulls data from the hosts over SSH, or a de
 - **Mount shows what restore writes.** Data stored in a changed form (a transform) isn't mounted, and nothing is built to look inside dumps (VM disks, zfs streams): restore them and use the system's own tools.
 - **Nothing on the hosts.** Nothing is installed on the hosts. They need SSH and the tools a handler uses.
 - **Fast and light.** Nothing needless in a backup run or a transfer. Measure changes that add load or change what is stored.
+- **Efficient with remote storages.** Every call to a remote storage costs network round trips, and with restic a key unlock per process. Use as few calls as possible, do in one call what one call can do, reuse what was already read, and run independent calls per source in parallel. Remote storage is often paid for by space and traffic, so store and send as little as possible.
 - **Not over-engineered.** The simplest correct design. No options, layers or guards for needs or cases a homelab or small business setup won't have.
 - **Reuse first.** Find the existing helper or pattern before writing one. One rule lives in one place.
 - **Tidy and readable.** Clear names, small functions, no dead code, and fix the cause of a problem, not the symptom. Remove what a change leaves unused in the same change.

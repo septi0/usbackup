@@ -1,5 +1,5 @@
 import os
-from usbackup.libraries.snapshot_repository import SnapshotRepository
+from usbackup.libraries.snapshot_repository import SnapshotRepository, RepositoryMissingError, Snapshot
 from usbackup.libraries.restic import Restic
 from usbackup.models.path import PathModel
 
@@ -10,15 +10,18 @@ backends: dict[str, list[type[SnapshotRepository]]] = {
     'deduplicated': [Restic],
 }
 
-async def open_repository(format: str, container: PathModel, password: str | None, source: str) -> tuple[SnapshotRepository, bool]:
+async def open_repository(format: str, container: PathModel, password: str | None, source: str) -> tuple[SnapshotRepository, list[Snapshot] | None]:
     """
     The repository of source in container/repositories/, of the first backend that finds its own there, otherwise of the default backend.
-    Returns it and whether it exists, a source stays on the backend it started with.
+    Returns it and its snapshots, None if it doesn't exist yet, a source stays on the backend it started with.
     """
     candidates = [backend(container.join(os.path.join('repositories', backend.name)), password, source) for backend in backends[format]]
 
     for repository in candidates:
-        if await repository.exists():
-            return repository, True
+        # listing the snapshots also tells whether the repository exists, in one call
+        try:
+            return repository, await repository.snapshots()
+        except RepositoryMissingError:
+            continue
 
-    return candidates[0], False
+    return candidates[0], None

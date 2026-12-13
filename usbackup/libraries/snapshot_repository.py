@@ -8,12 +8,16 @@ from usbackup.libraries.stream_transform import StreamTransform
 from usbackup.models.path import PathModel
 from usbackup.models.host import HostModel
 
-__all__ = ['SnapshotRepository', 'SnapshotRepositoryError', 'RepositoryLockedError', 'Snapshot', 'BackupSummary']
+__all__ = ['SnapshotRepository', 'SnapshotRepositoryError', 'RepositoryLockedError', 'RepositoryMissingError', 'Snapshot', 'BackupSummary']
 
 class SnapshotRepositoryError(Exception):
     pass
 
 class RepositoryLockedError(SnapshotRepositoryError):
+    pass
+
+# only the backend's own "not found", any other problem (unreachable, wrong password) is a SnapshotRepositoryError
+class RepositoryMissingError(SnapshotRepositoryError):
     pass
 
 class Snapshot:
@@ -127,12 +131,6 @@ class SnapshotRepository(ABC):
         """
 
     @abstractmethod
-    async def exists(self) -> bool:
-        """
-        Only the backend's own "not found" is False, any other problem (unreachable, wrong password) raises.
-        """
-
-    @abstractmethod
     async def init(self) -> None:
         """
         Create the repository and its missing parent folders.
@@ -140,7 +138,9 @@ class SnapshotRepository(ABC):
 
     @abstractmethod
     async def snapshots(self) -> list[Snapshot]:
-        pass
+        """
+        The snapshots of the source, RepositoryMissingError if the repository doesn't exist.
+        """
 
     @abstractmethod
     async def backup(self, src: PathModel, date: datetime.datetime, *, bwlimit: int | None = None) -> BackupSummary:

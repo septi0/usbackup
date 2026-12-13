@@ -4,7 +4,7 @@ import logging
 import datetime
 from usbackup.libraries.cleanup_queue import CleanupQueue
 from usbackup.libraries.fs import Fs, Entry
-from usbackup.libraries.snapshot_repository import SnapshotRepository, SnapshotRepositoryError, RepositoryLockedError
+from usbackup.libraries.snapshot_repository import SnapshotRepository, SnapshotRepositoryError, RepositoryLockedError, Snapshot
 from usbackup.libraries.snapshot_backends import open_repository
 from usbackup.models.source import SourceModel
 from usbackup.models.storage import StorageModel
@@ -32,6 +32,8 @@ class DeduplicatedContextService(ContextService):
         self._password: str = storage.encryption_password or ''
         self._repository: SnapshotRepository | None = None
         self._repository_exists: bool = False
+        # listed when the repository is opened (none before the first replication), they become the versions
+        self._listed_snapshots: list[Snapshot] = []
         self._snapshot_ids: dict[str, str] = {}
         # the deduplicated handlers' parts of the versions it copies, in the same repository
         self._snapshots: HandlerSnapshots = HandlerSnapshots(self._destination, self._password, source.name, logger=logger)
@@ -189,7 +191,9 @@ class DeduplicatedContextService(ContextService):
 
     async def _open(self) -> SnapshotRepository:
         if not self._repository:
-            self._repository, self._repository_exists = await open_repository(self._format, self._destination, self._password, self._name)
+            self._repository, snapshots = await open_repository(self._format, self._destination, self._password, self._name)
+            self._repository_exists = snapshots is not None
+            self._listed_snapshots = snapshots or []
 
         return self._repository
 
@@ -197,13 +201,11 @@ class DeduplicatedContextService(ContextService):
         if self._cache_generated:
             return
 
-        repository = await self._open()
+        await self._open()
         versions = []
-        # before the first replication there is no repository, so no snapshots either
-        snapshots = await repository.snapshots() if self._repository_exists else []
 
         # handler snapshots are parts of a version, not versions of their own
-        for snapshot in [snapshot for snapshot in snapshots if not snapshot.tag('handler')]:
+        for snapshot in [snapshot for snapshot in self._listed_snapshots if not snapshot.tag('handler')]:
             version = snapshot.date.strftime(self._version_format)
 
             self._snapshot_ids[version] = snapshot.id

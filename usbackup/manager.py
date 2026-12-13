@@ -40,6 +40,8 @@ __all__ = ['UsBackupManager']
 class UsBackupManager:
     # like cron, clock changes of up to 3 hours (daylight saving time) are followed minute by minute, larger ones restart the schedule
     _max_clock_jump: int = 180
+    # sources read side by side by listing commands, at most one per core and never more than sshd accepts at once by default (MaxStartups 10)
+    _max_parallel_reads: int = 8
     # tools usbackup runs on this server whatever the config, the others are declared by the config models (required_tools)
     _core_tools: list[str] = ['sh', 'ssh', 'rsync', 'cat', 'mkdir', 'ls', 'rm', 'mv', 'ln', 'readlink', 'test']
     
@@ -560,10 +562,24 @@ class UsBackupManager:
             raise UsBackupRuntimeError(f'--storage is required, the storages are: {", ".join(storage.name for storage in self._model.storages)}')
         
         storage = await self._get_storage(storage_name or self._model.storages[0].name)
-        overview = []
+        names = await storage.get_source_names()
+        # a remote storage answers slowly, so its sources are read in parallel
+        semaphore = asyncio.Semaphore(min(len(os.sched_getaffinity(0)), self._max_parallel_reads))
         
-        for name in await storage.get_source_names():
-            versions = await storage.get_versions(name)
+        async def read(name: str) -> list[dict]:
+            async with semaphore:
+                return await storage.get_versions(name)
+        
+        # every read ends before a failure is raised, so no restic process is left running
+        results = await asyncio.gather(*[read(name) for name in names], return_exceptions=True)
+
+        for result in results:
+            if isinstance(result, BaseException):
+                raise result
+
+        overview = []
+
+        for name, versions in zip(names, results):
             complete = [version['version'] for version in versions if version['state'] == 'complete']
             
             overview.append({

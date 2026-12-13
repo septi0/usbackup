@@ -11,7 +11,7 @@ from usbackup.libraries.cmd_exec import CmdExec, CmdExecProcessError
 from usbackup.libraries.cleanup_queue import CleanupQueue
 from usbackup.libraries.fs import Fs, Entry
 from usbackup.libraries.stream_transform import StreamTransform
-from usbackup.libraries.snapshot_repository import SnapshotRepository, SnapshotRepositoryError, RepositoryLockedError, Snapshot, BackupSummary
+from usbackup.libraries.snapshot_repository import SnapshotRepository, SnapshotRepositoryError, RepositoryLockedError, RepositoryMissingError, Snapshot, BackupSummary
 from usbackup.models.path import PathModel
 from usbackup.models.host import HostModel
 
@@ -58,18 +58,6 @@ class Restic(SnapshotRepository):
             return f'restic {version[0]}.{version[1]} works, {cls.recommended_version[0]}.{cls.recommended_version[1]} or newer is recommended: older versions can hang when the storage is full'
 
         return None
-
-    async def exists(self) -> bool:
-        try:
-            # read-only, so it never waits for or disturbs a prune
-            await self._run(['cat', 'config', '--no-lock'])
-        except CmdExecProcessError as e:
-            if e.code == self._repository_missing:
-                return False
-
-            raise self._error(e) from e
-
-        return True
 
     async def init(self) -> None:
         await self._exec(['init'])
@@ -227,6 +215,9 @@ class Restic(SnapshotRepository):
     def _error(self, e: CmdExecProcessError) -> SnapshotRepositoryError:
         if e.code == self._repository_locked:
             return RepositoryLockedError(str(e))
+
+        if e.code == self._repository_missing:
+            return RepositoryMissingError(str(e))
 
         return SnapshotRepositoryError(str(e))
 
