@@ -433,10 +433,14 @@ class UsBackupManager:
 
         if not tasks:
             return
-        
-        self._logger.info(f"Cancelling {len(tasks)} running task(s)")
 
-        for task in tasks:
+        # asyncio's own tasks (e.g. connecting a new process's pipes) end by themselves, cancelled they can hang Python 3.12 and 3.13
+        asyncio_dir = os.path.dirname(asyncio.__file__) + os.sep
+        own = [task for task in tasks if not task.get_coro().cr_code.co_filename.startswith(asyncio_dir)]
+
+        self._logger.info(f"Cancelling {len(own)} running task(s)")
+
+        for task in own:
             task.cancel()
 
         loop.run_until_complete(asyncio.gather(*tasks, return_exceptions=True))
