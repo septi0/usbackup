@@ -2,6 +2,18 @@
 
 User-visible changes per release. Read the "Upgrading" notes before updating a running setup.
 
+## 4.4.1
+
+Changed:
+
+- `versions` reads each source of a deduplicated storage with one restic command instead of two, and up to 8 sources at once (one per CPU core), so it's several times faster on remote storages.
+- `ls`, `restore` and `mount` on deduplicated storages list the snapshots once per command and reuse what restic already listed: `ls --path` runs 4 restic commands instead of 12.
+- `restic backup` runs with `--quiet`, so its progress lines are no longer kept in memory.
+
+Fixed:
+
+- Stopping UsBackup (Ctrl-C, SIGTERM, a service stop) could hang on Python 3.12 and 3.13 when it happened while a command was starting, and the cleanup then waited for the next start.
+
 ## 4.4.0
 
 Upgrading:
