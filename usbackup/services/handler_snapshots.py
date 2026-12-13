@@ -25,6 +25,20 @@ class HandlerSnapshots:
 
         self._repository: SnapshotRepository | None = None
         self._exists: bool = False
+        # all snapshots of the repository, listed once and again only after this class changed them
+        self._listed: list[Snapshot] | None = None
+
+    def use(self, repository: SnapshotRepository, snapshots: list[Snapshot]) -> None:
+        """
+        Use a repository that is already open with its snapshots, when the version is kept in the same one.
+        """
+        self._repository, self._exists, self._listed = repository, True, snapshots
+
+    def invalidate(self) -> None:
+        """
+        List the snapshots again on the next read, after they changed.
+        """
+        self._listed = None
 
     async def handlers(self, version: BackupVersionModel) -> list[str]:
         return list(dict.fromkeys(snapshot.tag('handler') for snapshot in await self.snapshots(version)))
@@ -36,7 +50,10 @@ class HandlerSnapshots:
         if not await self._found():
             return []
 
-        snapshots = [snapshot for snapshot in await self._repository.snapshots() if snapshot.tag('handler')]
+        if self._listed is None:
+            self._listed = await self._repository.snapshots()
+
+        snapshots = [snapshot for snapshot in self._listed if snapshot.tag('handler')]
 
         return [snapshot for snapshot in snapshots if (not version or snapshot.date == version.date.replace(microsecond=0)) and (not handler or snapshot.tag('handler') == handler)]
 
@@ -56,6 +73,7 @@ class HandlerSnapshots:
 
         # the transform's name is kept with the snapshot, so restore knows what to undo
         tags = [f'handler={handler}', *([f'transform={transform}'] if transform else [])]
+        self.invalidate()
 
         return await repository.backup_stream(cmd, host, name, version.date, tags, self._transform(handler, transform) if transform else None, ok_codes=ok_codes)
 
@@ -87,6 +105,7 @@ class HandlerSnapshots:
             self._exists = True
 
         self._logger.info(f'Copying {len(snapshots)} handler snapshots of version "{version}"')
+        self.invalidate()
         await repository.copy(await source._open(), [snapshot.id for snapshot in snapshots])
 
         return await self.snapshots(version)
@@ -96,6 +115,7 @@ class HandlerSnapshots:
             return
 
         repository = await self._open()
+        self.invalidate()
         # one call, so the snapshots of a version are removed together or not at all
         await repository.forget([snapshot.id for snapshot in snapshots])
 
@@ -143,7 +163,7 @@ class HandlerSnapshots:
             for backend in backends['deduplicated']:
                 backend.check_requirements()
 
-            self._repository, snapshots = await open_repository('deduplicated', self._container, self._password, self._source)
-            self._exists = snapshots is not None
+            self._repository, self._listed = await open_repository('deduplicated', self._container, self._password, self._source)
+            self._exists = self._listed is not None
 
         return self._repository

@@ -35,6 +35,8 @@ class DeduplicatedContextService(ContextService):
         # listed when the repository is opened (none before the first replication), they become the versions
         self._listed_snapshots: list[Snapshot] = []
         self._snapshot_ids: dict[str, str] = {}
+        # what restic ls showed, by snapshot id and path, a snapshot never changes
+        self._listings: dict[tuple[str, str], list[Entry]] = {}
         # the deduplicated handlers' parts of the versions it copies, in the same repository
         self._snapshots: HandlerSnapshots = HandlerSnapshots(self._destination, self._password, source.name, logger=logger)
 
@@ -51,28 +53,27 @@ class DeduplicatedContextService(ContextService):
         return await super().acquire_lock(holder)
 
     async def get_handlers(self, version: BackupVersionModel) -> list[str]:
-        repository = await self._open()
-        handlers = [os.path.basename(entry.name) for entry in await repository.ls(self._snapshot_ids[version.version], '') if entry.name]
+        handlers = [os.path.basename(entry.name) for entry in await self._ls(version, '') if entry.name]
 
         return list(dict.fromkeys([*handlers, *await self._snapshots.handlers(version)]))
 
     async def version_contains(self, version: BackupVersionModel, path: str) -> bool:
-        repository = await self._open()
+        await self._open()
         handler, _, rest = path.partition('/')
 
         if handler in await self._snapshots.handlers(version):
             return await self._snapshots.contains(version, handler, rest)
 
-        return bool(await repository.ls(self._snapshot_ids[version.version], path))
+        return bool(await self._ls(version, path))
 
     async def entries(self, version: BackupVersionModel, handler: str, path: str) -> list[Entry]:
-        repository = await self._open()
+        await self._open()
 
         if handler in await self._snapshots.handlers(version):
             return await self._snapshots.entries(version, handler, path)
 
         listed = os.path.join(handler, path).rstrip('/')
-        found = await repository.ls(self._snapshot_ids[version.version], listed)
+        found = await self._ls(version, listed)
         itself = next((entry for entry in found if entry.name == listed), None)
 
         if itself and itself.type != 'd':
@@ -169,9 +170,12 @@ class DeduplicatedContextService(ContextService):
         repository = await self._open()
         await self._ensure_versions_cache()
 
+        # the version's own snapshot and its handler snapshots go together, never a part alone
+        snapshot_ids = [self._snapshot_ids[version.version], *[snapshot.id for snapshot in await self._snapshots.snapshots(version)]]
+        self._snapshots.invalidate()
+
         try:
-            # the version's own snapshot and its handler snapshots go together, never a part alone
-            await repository.forget([self._snapshot_ids[version.version], *[snapshot.id for snapshot in await self._snapshots.snapshots(version)]])
+            await repository.forget(snapshot_ids)
         except RepositoryLockedError as e:
             # another job holds the repository, the snapshot is removed by the next run instead
             self._logger.warning(f'Repository is locked, snapshot "{version}" is kept until the next run. {e}')
@@ -195,7 +199,19 @@ class DeduplicatedContextService(ContextService):
             self._repository_exists = snapshots is not None
             self._listed_snapshots = snapshots or []
 
+            # the handler snapshots of the versions are in the same repository, so they're listed already
+            if snapshots is not None:
+                self._snapshots.use(self._repository, snapshots)
+
         return self._repository
+
+    async def _ls(self, version: BackupVersionModel, path: str) -> list[Entry]:
+        key = (self._snapshot_ids[version.version], path)
+
+        if key not in self._listings:
+            self._listings[key] = await (await self._open()).ls(*key)
+
+        return self._listings[key]
 
     async def _ensure_versions_cache(self) -> None:
         if self._cache_generated:
