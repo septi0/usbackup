@@ -74,7 +74,8 @@ class Restic(SnapshotRepository):
         os.makedirs(mount_point, mode=0o700, exist_ok=True)
 
         # hard-linked versions change every file's ctime, so only content changes count, and the snapshot is dated like the version it copies
-        backup = ['backup', '--json', '--ignore-ctime', '--tag', self._source, '--time', date.strftime('%Y-%m-%d %H:%M:%S'), *(['--limit-upload', str(bwlimit)] if bwlimit else []), mount_point]
+        # --quiet leaves only the summary on stdout, the progress lines are never read
+        backup = ['backup', '--json', '--quiet', '--ignore-ctime', '--tag', self._source, '--time', date.strftime('%Y-%m-%d %H:%M:%S'), *(['--limit-upload', str(bwlimit)] if bwlimit else []), mount_point]
         # the bind mount only exists in a private mount namespace, which disappears with the process
         mount = ['unshare', '--mount', '--propagation', 'private', 'sh', '-c', 'mount --bind "$1" "$2" && shift 2 && exec "$@"', 'sh', src.path, mount_point]
 
@@ -89,7 +90,7 @@ class Restic(SnapshotRepository):
         return self._summary(output)
 
     async def backup_stream(self, cmd: list, host: HostModel, name: str, date: datetime.datetime, tags: list[str], transform: StreamTransform | None, *, ok_codes: tuple[int, ...] = ()) -> tuple[BackupSummary, str]:
-        backup = ['backup', '--json', '--stdin', '--stdin-filename', name, '--tag', self._source, *[option for tag in tags for option in ('--tag', tag)], '--time', date.strftime('%Y-%m-%d %H:%M:%S')]
+        backup = ['backup', '--json', '--quiet', '--stdin', '--stdin-filename', name, '--tag', self._source, *[option for tag in tags for option in ('--tag', tag)], '--time', date.strftime('%Y-%m-%d %H:%M:%S')]
 
         # restic saves its input on end of file, so it's only closed once the whole stream arrived, otherwise restic is stopped and saves nothing
         output, warning = await CmdExec.pipe_through(cmd, ['restic', *self._gen_options(), *backup], transform, src_host=host, dst_env=self._gen_env(), src_ok_codes=ok_codes)
