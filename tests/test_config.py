@@ -55,7 +55,13 @@ def test_sample_config_is_valid():
     ('jobs', 0, {'dest': 'offsite'}, 'Backups need a plain local storage'),
     ('jobs', 0, {'limit': ['unknown']}, 'inexistent sources'),
     ('jobs', 0, {'sources_retention_policy': {'unknown': {'daily': 1}}}, 'inexistent sources'),
-    ('jobs', 0, {'bwlimit': 100}, 'only applies to replication jobs'),
+    ('jobs', 0, {'bwlimit': 100}, 'only applies to replication and verify jobs'),
+    ('jobs', 0, {'slices': 12}, 'only applies to verify jobs'),
+    ('jobs', 0, {'type': 'verify', 'retention_policy': None}, 'need a "schedule"'),
+    ('jobs', 0, {'type': 'verify', 'schedule': 'manual'}, 'retention_policy can\'t be used'),
+    ('jobs', 1, {'type': 'verify', 'schedule': 'manual'}, 'replicate can\'t be used'),
+    ('jobs', 0, {'type': 'verify', 'schedule': 'manual', 'retention_policy': None, 'slices': 0}, 'greater than or equal to 1'),
+    ('jobs', 0, {'type': 'verify', 'schedule': 'manual', 'retention_policy': None, 'slices': 257}, 'less than or equal to 256'),
     ('jobs', 0, {'retension_policy': {'daily': 1}}, 'Extra inputs are not permitted'),
     ('jobs', 1, {'dest': 'local'}, 'cannot replicate to the same storage'),
     ('jobs', 1, {'replicate': 'offsite', 'dest': 'local'}, 'Replication sources must be plain local storages'),
@@ -63,6 +69,12 @@ def test_sample_config_is_valid():
 def test_invalid_config_rejected(section, index, values, error):
     with pytest.raises(ValidationError, match=error):
         UsBackupModel(**_config(section, index, values))
+
+def test_verify_job_valid():
+    config = copy.deepcopy(CONFIG)
+    config['jobs'].append({'name': 'check', 'type': 'verify', 'dest': 'offsite', 'schedule': '0 6 * * 0', 'slices': 12, 'bwlimit': 1000})
+
+    assert UsBackupModel(**config).jobs[2].slices == 12
 
 def test_replicas_next_to_backups_of_the_same_source_rejected():
     config = copy.deepcopy(CONFIG)

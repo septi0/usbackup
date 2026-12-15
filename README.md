@@ -13,6 +13,7 @@ Every run creates a new version. With `format: incremental` (the default for fil
 - Replication to another disk, a remote server over SSH, or a deduplicated, encrypted storage (disk, SSH, SFTP, S3)
 - Cron-like schedules, or jobs run by hand
 - `versions`, `ls`, `restore` and `mount` commands for every storage
+- `verify` reads the versions back and checks them against their checksums, by hand or as a scheduled job
 - Email and Slack reports, a `healthcheck` command for monitoring
 - One YAML config file, checked with `usbackup configtest`
 
@@ -29,7 +30,7 @@ On the hosts: SSH and what the handler uses: `rsync` for files, `zfs` for datase
 
 ```
 python3 -m venv /opt/usbackup
-/opt/usbackup/bin/pip install git+https://github.com/septi0/usbackup.git@v4.4.1
+/opt/usbackup/bin/pip install git+https://github.com/septi0/usbackup.git@v4.5.0
 ln -s /opt/usbackup/bin/usbackup /usr/local/bin/usbackup
 ```
 
@@ -152,13 +153,35 @@ usbackup prune --job nightly
 
 The newest version of a source is always kept.
 
+### Verify backups
+
+Every backup writes the SHA-256 of its files to `checksums.sha256` in the version, and replicas copy it along. `verify` reads the versions back and checks them: plain storages against these checksums, deduplicated ones with restic's own (`restic check --read-data`).
+
+```
+usbackup verify --storage offsite
+usbackup verify --storage offsite --source web1 --slice 3/12
+```
+
+It reads all the data, which takes as long as copying it. On remote storages, plain files are read on the storage host and only their checksums are sent, deduplicated data is downloaded. A verify job reads one part per run, in turn:
+
+```yaml
+jobs:
+  - name: check-offsite
+    type: verify
+    dest: offsite
+    schedule: 0 6 * * 0
+    slices: 4
+```
+
+Each run moves on to the next part, also after a failed one. Versions written before checksums existed are skipped with a warning. Nothing is repaired: a damaged version is reported, and the run fails.
+
 ### Monitor it
 
 ```
 usbackup stats
 usbackup versions --storage local
 usbackup versions --storage local --source web1
-usbackup healthcheck --max-backup-age 26 --max-replication-age 720
+usbackup healthcheck --max-backup-age 26 --max-replication-age 720 --max-verification-age 720
 ```
 
 `stats` shows the last run of every source, `versions` what a storage holds, and `healthcheck` prints `OK` or the problems it found, exiting with 1 on problems.

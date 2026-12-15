@@ -170,6 +170,13 @@ class Restic(SnapshotRepository):
         # the cache holds the metadata already, without it every check downloads all of it again
         await self._exec_exclusive(['check', '--with-cache'])
 
+    async def verify(self, part: int, parts: int, *, bwlimit: int | None = None) -> None:
+        # never with the cache, restic would read the cached metadata packs instead of the stored ones
+        data = '--read-data' if parts == 1 else f'--read-data-subset={part}/{parts}'
+
+        # no lock, so a restore or mount can read the repository during a long check, the caller's source lock keeps backups and prunes out
+        await self._exec(['check', '--no-lock', data, *(['--limit-download', str(bwlimit)] if bwlimit else [])])
+
     def _mount_dir(self) -> str:
         return os.path.join(self.run_dir, 'restic')
 

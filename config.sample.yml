@@ -190,6 +190,23 @@ jobs:
       daily: 14
       monthly: 6
 
+  # A verify job: reads the versions on a storage back and checks them against their
+  # checksums. Nothing is repaired, a damaged version fails the run.
+  - name: check-offsite
+    type: verify
+    dest: storage2
+    # Required: verify reads everything it checks, so there is no default schedule.
+    schedule: 0 6 * * 0
+
+    # Reads one of this many parts of the data per run, in turn (default: 1, all of it,
+    # at most 256). Each run moves on to the next part, also after a failed one.
+    slices: 4
+
+    # Read limit in KiB/s for deduplicated data (optional): a deduplicated storage, and
+    # the deduplicated handlers of a plain one. The other files of a plain storage are
+    # checked where they are, only their checksums are sent.
+    bwlimit:
+
 notifiers:
   # Email through the local mail command.
   - handler: email

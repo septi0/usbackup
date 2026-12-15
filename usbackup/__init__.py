@@ -3,6 +3,7 @@ import argparse
 import datetime
 from pydantic import ValidationError
 from usbackup.manager import UsBackupManager
+from usbackup.models.job import MAX_SLICES
 from usbackup.exceptions import UsBackupRuntimeError
 from usbackup.info import __app_name__, __version__, __description__
 
@@ -34,6 +35,14 @@ def parse_source_retention_policy(value: str) -> tuple[str, dict[str, int]]:
         raise argparse.ArgumentTypeError(f'invalid source retention policy "{value}". Expected <source>:<category>=<NR>,...')
     
     return source, parse_retention_policy(policy)
+
+def parse_slice(value: str) -> tuple[int, int]:
+    part, separator, parts = value.partition('/')
+    
+    if not separator or not part.isdigit() or not parts.isdigit() or not 1 <= int(part) <= int(parts) <= MAX_SLICES:
+        raise argparse.ArgumentTypeError(f'invalid slice "{value}". Expected <K>/<M>, with K from 1 to M and M at most {MAX_SLICES}')
+    
+    return int(part), int(parts)
 
 def main():
     parser = argparse.ArgumentParser(description=__description__)
@@ -99,12 +108,19 @@ def main():
     ls_parser.add_argument('--path', dest='path', help='Path inside the handler folder to list, e.g. /etc for files, a VM ID for proxmox_vms or a dataset for zfs_datasets')
     ls_parser.add_argument('--json', dest='json', action='store_true', help='Output the list in JSON format')
     
+    verify_parser = subparsers.add_parser('verify', help='Read back the versions on a storage and check them against their checksums. Exits with 1 if any data is damaged')
+    
+    verify_parser.add_argument('--storage', dest='storage', help='Name of the storage to verify (default: the one storage the source is backed up to, or the only storage of the config)')
+    verify_parser.add_argument('--source', dest='source', help='Verify only this source (if not provided, every source on the storage is verified)')
+    verify_parser.add_argument('--slice', dest='slice', type=parse_slice, default=(1, 1), help='Read only part K of M of the data, e.g. 3/12 (default: all of it)')
+    
     subparsers.add_parser('configtest', help='Test the configuration file')
     stats_parser = subparsers.add_parser('stats', help='Show some stats')
     healthcheck_parser = subparsers.add_parser('healthcheck', help='Check that the service is running and the last backups succeeded recently, for monitoring. Exits with 1 if a problem is found')
     
     healthcheck_parser.add_argument('--max-backup-age', dest='max_backup_age', type=int, default=26, help='Maximum age in hours of the last successful backup of each source of the scheduled jobs. Default: 26')
     healthcheck_parser.add_argument('--max-replication-age', dest='max_replication_age', type=int, help='Maximum age in hours of the last successful replication of each source of the replication jobs - optional (if not provided, replications are not checked)')
+    healthcheck_parser.add_argument('--max-verification-age', dest='max_verification_age', type=int, help='Maximum age in hours of the last successful verification of each source of the verify jobs - optional (if not provided, verifications are not checked)')
     
     stats_parser.add_argument('--json', dest='json', action='store_true', help='Output the stats in JSON format')
     stats_parser.add_argument('--size', dest='size', action='store_true', help='Also show the size of the latest version of each source on local storages. Can take a long time for large backups')
@@ -199,6 +215,9 @@ def main():
         elif args.command == 'mount':
             if not usbackup.mount(args.storage, args.source, args.handler, args.mountpoint, version=args.version):
                 sys.exit(1)
+        elif args.command == 'verify':
+            if not usbackup.verify(args.storage, args.source, part=args.slice[0], parts=args.slice[1]):
+                sys.exit(1)
         elif args.command == 'ls':
             listing = usbackup.ls(args.storage, args.source, args.handler, version=args.version, path=args.path, format='json' if args.json else 'text')
             
@@ -225,7 +244,7 @@ def main():
             print(stats)
         elif args.command == 'healthcheck':
             # problems are printed one per line, so monitoring can show them as they are
-            problems = usbackup.healthcheck(max_backup_age=args.max_backup_age, max_replication_age=args.max_replication_age)
+            problems = usbackup.healthcheck(max_backup_age=args.max_backup_age, max_replication_age=args.max_replication_age, max_verification_age=args.max_verification_age)
             
             if problems is False:
                 sys.exit(1)

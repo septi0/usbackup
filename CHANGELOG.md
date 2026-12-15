@@ -2,6 +2,22 @@
 
 User-visible changes per release. Read the "Upgrading" notes before updating a running setup.
 
+## 4.5.0
+
+Upgrading:
+
+- The first backup of each source after updating reads all of its files once to write their checksums, so it takes longer. Later backups only read new and changed files.
+- Versions written before 4.5.0 have no checksums: `verify` skips them with a warning until they leave through retention.
+- Backups and `verify` need `find`, `xargs` and `sha256sum` on the backup server, and `verify` on the storage host of remote plain storages too.
+
+Added:
+
+- Every backup to a plain storage writes the SHA-256 of its files to `checksums.sha256` in the version, in the format of sha256sum. Files hard-linked to the previous version keep their checksums without being read again. Replicas copy the file along.
+- `verify` reads the versions on a storage back and checks them: plain storages against their checksums, read on the storage host, deduplicated data with `restic check --read-data`. `--source` checks one source, `--slice K/M` one part of the data. Damaged, missing and unreadable files are reported under every version holding them, the first 100 by name, and the run fails. Nothing is repaired. Restores and mounts keep working during a verify. It needs root.
+- Jobs with `type: verify` check a storage on a schedule, one of `slices` parts per run in turn (1 to 256), also moving on after a failed part. `bwlimit` limits reading deduplicated data. `schedule` is required.
+- `healthcheck --max-verification-age HOURS` reports sources whose last successful verification is older.
+- `stats` shows the verifications per storage.
+
 ## 4.4.1
 
 Changed:

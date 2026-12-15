@@ -33,6 +33,7 @@ class BackupRunner(Runner):
 
         try:
             await self._run_backup_handlers(version, latest_version)
+            await self._write_checksums(version, latest_version)
             self._untrack_inconsistent_version()
         except Exception as e:
             self._logger.exception(e)
@@ -54,4 +55,11 @@ class BackupRunner(Runner):
             
             self._logger.info(f'Performing backup via "{handler.handler}" handler')
             await handler.backup()
+
+    async def _write_checksums(self, version: BackupVersionModel, previous: BackupVersionModel | None) -> None:
+        try:
+            await self._context.write_checksums(version, previous)
+        except Exception as e:
+            # the data matters more than its checksums, the version is only not verifiable
+            self._logger.warning(f'Failed to write the checksums, version "{version}" can\'t be verified. {e}')
 

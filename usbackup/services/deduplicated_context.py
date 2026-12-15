@@ -53,7 +53,7 @@ class DeduplicatedContextService(ContextService):
         return await super().acquire_lock(holder)
 
     async def get_handlers(self, version: BackupVersionModel) -> list[str]:
-        handlers = [os.path.basename(entry.name) for entry in await self._ls(version, '') if entry.name]
+        handlers = [os.path.basename(entry.name) for entry in await self._ls(version, '') if entry.name and entry.name != self.checksums_file]
 
         return list(dict.fromkeys([*handlers, *await self._snapshots.handlers(version)]))
 
@@ -192,6 +192,13 @@ class DeduplicatedContextService(ContextService):
             return
 
         await repository.maintain(self._logger)
+
+    async def verify(self, part: int, parts: int, *, bwlimit: int | None = None) -> None:
+        repository = await self._open()
+
+        # the version snapshots and their handler snapshots are in the same repository, one check reads them all
+        self._logger.info(f'Verifying {repository.name} repository "{repository.location}"')
+        await repository.verify(part, parts, bwlimit=bwlimit)
 
     async def _open(self) -> SnapshotRepository:
         if not self._repository:

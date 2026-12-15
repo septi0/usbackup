@@ -40,7 +40,7 @@ The datastore (stats and the cleanup queue) lives in `~/.usbackup`, or in `/var/
 
 ## Testing
 
-`tests/` holds unit tests (pytest) for the parts that don't need a host or a storage: retention, the VM dump transform, zfs chains, config validation, picking a version, job schedules. Run them after every change:
+`tests/` holds unit tests (pytest) for the parts that don't need a host or a storage: retention, the VM dump transform, zfs chains, config validation, picking a version, job schedules, checksum lists, verify parts. Run them after every change:
 
 ```
 venv/bin/pip install -r requirements-dev.txt
@@ -67,10 +67,10 @@ A new pure function or validation rule gets a test, with made-up names and data 
 | `usbackup/__init__.py` | command line parsing |
 | `usbackup/manager.py` | config loading, the daemon loop, `stats` and `healthcheck` |
 | `usbackup/models/` | the config, as pydantic models, with its validation |
-| `usbackup/services/` | a job, the runners that back up, replicate, prune, restore or mount one source, and reading a storage |
+| `usbackup/services/` | a job, the runners that back up, replicate, prune, verify, restore or mount one source, and reading a storage |
 | `usbackup/handlers/backup/` | one file per handler (`files`, `zfs_datasets`, ...) |
 | `usbackup/handlers/notification/` | email and Slack |
-| `usbackup/libraries/` | shared helpers: commands, file operations, transfers, rsync, snapshot repositories (restic), the base of stream transforms, the cleanup queue |
+| `usbackup/libraries/` | shared helpers: commands, file operations, transfers, rsync, snapshot repositories (restic), the base of stream transforms, the cleanup queue, checksums |
 
 A handler is found by its name: `handler: zfs_datasets` loads `handlers/backup/zfs_datasets.py`, with `ZfsDatasetsHandlerModel` for its config and `ZfsDatasetsHandler` for the work. A new handler also needs an entry in `config.sample.yml` and in the README.
 
@@ -107,7 +107,8 @@ A backup run of one source (`BackupRunner`):
 1. Takes a lock on `<storage>/<source>/`.
 2. Creates an empty version folder.
 3. Gives each handler the writer of its part (`PlainContextService.writer()`), and the handlers fill it.
-4. Points `latest` at the version and applies retention.
+4. Writes the checksums of the version's files to `checksums.sha256` in it, reusing the previous version's for hard-linked files. `verify` checks them later.
+5. Points `latest` at the version and applies retention.
 
 On failure the version is removed. Anything to undo (a lock, a half-written version, a ZFS snapshot on a host through `SourceHost.cleanup()`) is queued in the cleanup queue first. It runs at exit, and after a crash at the next start.
 
@@ -157,6 +158,7 @@ On a deduplicated storage:
 - Without `--numeric-ids`, rsync maps owners by name to the backup server's uids.
 - Restic matches files with the previous snapshot by path and ctime, and every version is a new folder of hard links. A version is bind-mounted at a fixed path per source (in a private mount namespace) and backed up with `--ignore-ctime`, or every file is read again.
 - Two `restic init` at the same time damage the repository, and `forget`, `prune` and `check` lock it. A source creates and prunes its own repository in its own run, under its source lock.
+- `restic check --read-data` with `--with-cache` reads the metadata packs from the cache, not from the repository, so damage there goes unnoticed. `verify` runs it without the cache.
 - `restic backup` exits with 3 when it couldn't read part of the source, but still saves the snapshot. `Restic.backup` forgets it again.
 - restic before 0.20 can hang instead of exiting when saving fails at the end of a backup, for example on a full storage. `min_version` is what works, `recommended_version` avoids this, and older versions get a warning.
 - A killed restic run leaves its lock behind, and `forget`, `prune` and `check` then refuse to run. `restic unlock` removes only locks of processes that are gone, and runs before a retry.

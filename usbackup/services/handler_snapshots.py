@@ -136,6 +136,13 @@ class HandlerSnapshots:
 
         await self._repository.maintain(self._logger, ' of the handler snapshots')
 
+    async def verify(self, part: int, parts: int, *, bwlimit: int | None = None) -> None:
+        if not await self._found():
+            return
+
+        self._logger.info(f'Verifying the {self._repository.name} repository of the handler snapshots')
+        await self._repository.verify(part, parts, bwlimit=bwlimit)
+
     def _transform(self, handler: str, name: str, *, reverse: bool = False) -> StreamTransform:
         # the handler declares the transforms it uses, so the core never knows them
         transform = dynamic_loader('backup', handler).transforms.get(name)

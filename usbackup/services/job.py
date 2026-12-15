@@ -15,6 +15,7 @@ from usbackup.services.context_factory import context_factory
 from usbackup.services.backup_runner import BackupRunner
 from usbackup.services.replication_runner import ReplicationRunner
 from usbackup.services.prune_runner import PruneRunner
+from usbackup.services.verify_runner import VerifyRunner
 from usbackup.services.notifier import NotifierService
 from usbackup.exceptions import UsBackupRuntimeError
 from usbackup.utils.logging import NoExceptionFormatter
@@ -41,6 +42,7 @@ class JobService:
         self._bwlimit: int | None = job.bwlimit
         self._pre_run_cmd: list | None = job.pre_run_cmd
         self._post_run_cmd: list | None = job.post_run_cmd
+        self._slices: int = job.slices
 
         self._running: bool = False
     
@@ -165,6 +167,7 @@ class JobService:
             context = self._context_factory(source, logger)
             # source specific policy replaces the job policy
             retention_policy = self._sources_retention_policy.get(source.name, self._retention_policy)
+            part = self._next_part(source.name) if self._type == 'verify' else None
             
             try:
                 if self._type == 'backup':
@@ -179,11 +182,15 @@ class JobService:
                     
                     replicate_context = context_factory(source, self._replication_src, logger=logger)
                     result = await runner.run(replicate_context)
+                elif self._type == 'verify':
+                    runner = VerifyRunner(context, None, cleanup=self._cleanup, logger=logger)
+                    
+                    result = await runner.run(part, self._slices, bwlimit=self._bwlimit)
             except Exception as e:
                 self._logger.exception(e)
                 result = ResultModel(context, error=e)
             
-            # a failed run keeps the date of the last successful one
+            # a failed run keeps the date of the last successful one, and a verify moves on to the next part either way, so a damaged file never holds back the others
             last_success = {} if result.error else {'last_success': result.date}
             
             # Store only primitives so pickle never depends on third-party class definitions
@@ -193,6 +200,7 @@ class JobService:
                 'error': result.error_message,
                 'dest': str(result.dest),
                 **last_success,
+                **({'slice': part} if part else {}),
             })
                 
             result.set_message(log_stream.getvalue())
@@ -205,6 +213,12 @@ class JobService:
     def _context_factory(self, source: SourceModel, logger: logging.Logger) -> ContextService:
         return context_factory(source, self._dest, logger=logger)
     
+    def _next_part(self, source: str) -> int:
+        # the part after the last one read
+        last = self._datastore.get('verifications', {}).get(self._dest.name, {}).get(source, {}).get('slice', 0)
+        
+        return last % self._slices + 1
+    
     def _store_stats(self, source: str, values: dict) -> None:
         merge = lambda entries, key: {**entries, key: {**entries.get(key, {}), **values}}
         
@@ -212,8 +226,9 @@ class JobService:
         if self._type == 'backup':
             self._datastore.update('backups', lambda backups: merge(backups, source), {})
         else:
-            # a source is usually replicated to several storages, so replications are kept per destination storage
-            self._datastore.update('replications', lambda replications: {**replications, self._dest.name: merge(replications.get(self._dest.name, {}), source)}, {})
+            # a source is usually replicated to and verified on several storages, so these are kept per destination storage
+            key = 'replications' if self._type == 'replication' else 'verifications'
+            self._datastore.update(key, lambda entries: {**entries, self._dest.name: merge(entries.get(self._dest.name, {}), source)}, {})
     
     def is_job_due(self, now: datetime.datetime | None = None) -> bool:
         cron_schedule = self._schedule

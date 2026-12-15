@@ -12,6 +12,7 @@ from logging.handlers import TimedRotatingFileHandler
 from dotenv import dotenv_values
 from usbackup.libraries.cleanup_queue import CleanupQueue
 from usbackup.libraries.cmd_exec import CmdExec, CmdExecProcessError
+from usbackup.libraries.checksums import ChecksumsError
 from usbackup.libraries.fs import FsError
 from usbackup.libraries.fs_transfer import FsTransferError
 from usbackup.libraries.datastore import Datastore
@@ -27,6 +28,7 @@ from usbackup.services.storage import StorageService
 from usbackup.services.restore_runner import RestoreRunner
 from usbackup.services.mount_runner import MountRunner
 from usbackup.services.ls_runner import LsRunner
+from usbackup.services.verify_runner import VerifyRunner
 from usbackup.services.notifier import NotifierService
 from usbackup.services.version_writer import VersionWriterError
 from usbackup.handlers.backup import BackupHandlerError
@@ -43,7 +45,7 @@ class UsBackupManager:
     # sources read side by side by listing commands, at most one per core and never more than sshd accepts at once by default (MaxStartups 10)
     _max_parallel_reads: int = 8
     # tools usbackup runs on this server whatever the config, the others are declared by the config models (required_tools)
-    _core_tools: list[str] = ['sh', 'ssh', 'rsync', 'cat', 'mkdir', 'ls', 'rm', 'mv', 'ln', 'readlink', 'test']
+    _core_tools: list[str] = ['sh', 'ssh', 'rsync', 'cat', 'mkdir', 'ls', 'rm', 'mv', 'ln', 'readlink', 'test', 'find', 'xargs', 'sha256sum']
     
     def __init__(self, *, log_file: str | None = None, log_level: str | None = None, config_file: str | None = None, alt_job: dict | None = None) -> None:
         self._pid_filepath: str = self._get_pid_filepath()
@@ -154,6 +156,14 @@ class UsBackupManager:
         # a read only query never runs cleanup jobs, which may need slow or unreachable remote hosts
         return self._run_main(self._ls, storage, source, handler, version, self._get_handler_path(path or ''), format, recover=False)
     
+    def verify(self, storage: str | None, source: str | None, *, part: int = 1, parts: int = 1) -> bool:
+        """ Read back the versions on a storage and check them, of one source or of all, all data or one part. Returns True if all of it matched."""
+        # the source folders are only readable by root
+        if os.getuid() != 0:
+            raise UsBackupRuntimeError('Verify needs root')
+        
+        return self._run_main(self._verify, storage, source, part, parts) is True
+    
     def stats(self, format: str, size: bool = False) -> str | bool:
         """ Get the current stats of the backup service, optionally with the size of the latest versions."""
         # a read only query never runs cleanup jobs, which may need slow or unreachable remote hosts
@@ -229,10 +239,10 @@ class UsBackupManager:
 
         return obj
 
-    def healthcheck(self, *, max_backup_age: int = 26, max_replication_age: int | None = None) -> list[str] | bool:
-        """ Check the service and the age of the last successful backups and replications. Returns the problems found."""
+    def healthcheck(self, *, max_backup_age: int = 26, max_replication_age: int | None = None, max_verification_age: int | None = None) -> list[str] | bool:
+        """ Check the service and the age of the last successful backups, replications and verifications. Returns the problems found."""
         # a read only query never runs cleanup jobs, which may need slow or unreachable remote hosts
-        return self._run_main(self._get_health_problems, max_backup_age=max_backup_age, max_replication_age=max_replication_age, recover=False)
+        return self._run_main(self._get_health_problems, max_backup_age=max_backup_age, max_replication_age=max_replication_age, max_verification_age=max_verification_age, recover=False)
     
     def _get_pid_filepath(self) -> str:
         if os.getuid() == 0:
@@ -306,7 +316,7 @@ class UsBackupManager:
 
         handler.setLevel(levels[log_level])
         # an unreachable host, a wrong password or unexpected data is the world's fault, its traceback only shows when debugging
-        one_line = (UsBackupRuntimeError, CmdExecProcessError, SnapshotRepositoryError, FsError, FsTransferError, BackupHandlerError, NotificationHandlerError, VersionWriterError, StreamTransformError) if levels[log_level] > logging.DEBUG else ()
+        one_line = (UsBackupRuntimeError, CmdExecProcessError, SnapshotRepositoryError, FsError, FsTransferError, BackupHandlerError, NotificationHandlerError, VersionWriterError, StreamTransformError, ChecksumsError) if levels[log_level] > logging.DEBUG else ()
         handler.setFormatter(OperationalErrorFormatter(format, one_line=one_line))
 
         logger.addHandler(handler)
@@ -561,11 +571,7 @@ class UsBackupManager:
             
             return self._format_versions(versions, format)
         
-        # with a single storage in the config there's nothing to choose
-        if not storage_name and len(self._model.storages) != 1:
-            raise UsBackupRuntimeError(f'--storage is required, the storages are: {", ".join(storage.name for storage in self._model.storages)}')
-        
-        storage = await self._get_storage(storage_name or self._model.storages[0].name)
+        storage = await self._get_given_storage(storage_name)
         names = await storage.get_source_names()
         # a remote storage answers slowly, so its sources are read in parallel
         semaphore = asyncio.Semaphore(min(len(os.sched_getaffinity(0)), self._max_parallel_reads))
@@ -618,6 +624,30 @@ class UsBackupManager:
         
         await MountRunner(storage.context(source), None, cleanup=self._cleanup, logger=self._logger.getChild(source)).run(version, handler, mountpoint)
     
+    async def _verify(self, storage_name: str | None, source: str | None, part: int, parts: int) -> bool:
+        storage = await self._get_source_storage(storage_name, source) if source else await self._get_given_storage(storage_name)
+        failed = []
+        
+        # one source at a time, each under its lock, like a verify job
+        for name in [source] if source else await storage.get_source_names():
+            context = storage.context(name)
+            logger = self._logger.getChild(name)
+            
+            # all sources of the config are looked for, the ones never copied to this storage have nothing to verify
+            if not source and not await context.destination_exists():
+                continue
+            
+            try:
+                await VerifyRunner(context, None, cleanup=self._cleanup, logger=logger).run(part, parts)
+            except Exception as e:
+                logger.error(f'Verify failed. {e}')
+                failed.append(name)
+        
+        if failed:
+            raise UsBackupRuntimeError(f'Verify failed for: {", ".join(failed)}')
+        
+        return True
+    
     def _check_empty_folder(self, path: str, label: str, *, must_exist: bool) -> str:
         # resolved like the mount table lists it, so a mount through a symlink is found again to unmount it
         path = os.path.realpath(path)
@@ -643,6 +673,13 @@ class UsBackupManager:
         await storage.ensure_available()
         
         return storage
+    
+    async def _get_given_storage(self, name: str | None) -> StorageService:
+        # with a single storage in the config there's nothing to choose
+        if not name and len(self._model.storages) != 1:
+            raise UsBackupRuntimeError(f'--storage is required, the storages are: {", ".join(storage.name for storage in self._model.storages)}')
+        
+        return await self._get_storage(name or self._model.storages[0].name)
     
     async def _get_source_storage(self, name: str | None, source: str) -> StorageService:
         # a source is usually backed up into a single storage, which then needs no --storage, several are never guessed
@@ -744,11 +781,8 @@ class UsBackupManager:
         
         # entries of sources and storages removed from the config are not shown
         backups = {name: self._get_stats_entry(backup) for name, backup in self._datastore.get('backups', {}).items() if name in sources}
-        replications = {}
-        
-        for storage, entries in self._datastore.get('replications', {}).items():
-            if storage in storages:
-                replications[storage] = {name: self._get_stats_entry(replication) for name, replication in entries.items() if name in sources}
+        replications = self._get_storage_stats('replications', sources, storages)
+        verifications = self._get_storage_stats('verifications', sources, storages)
         
         # only measured on request, since it reads every file of the latest versions
         if size:
@@ -761,11 +795,12 @@ class UsBackupManager:
             'last_scheduled_run': str(self._datastore.get('last_scheduled_run', '')),
             'backups': backups,
             'replications': replications,
+            'verifications': verifications,
         }
         
         return self._format_stats(stats, format)
     
-    async def _get_health_problems(self, max_backup_age: int, max_replication_age: int | None) -> list[str]:
+    async def _get_health_problems(self, max_backup_age: int, max_replication_age: int | None, max_verification_age: int | None) -> list[str]:
         problems = []
         scheduled_jobs = [job for job in self._model.jobs if job.schedule != 'manual']
         
@@ -778,16 +813,16 @@ class UsBackupManager:
         for name in dict.fromkeys(source.name for job in scheduled_jobs if job.type == 'backup' for source in self._get_job_sources(job)):
             problems += self._check_health_entry(f'{name}: backup', backups.get(name), max_backup_age)
         
-        # replications are only checked on request, since they are often run by hand (e.g. to a removable disk)
-        if max_replication_age is not None:
-            replications = self._datastore.get('replications', {})
+        # replications and verifications are only checked on request, since they are often run by hand (e.g. to a removable disk)
+        for job_type, key, label, max_age in (('replication', 'replications', 'replication to', max_replication_age), ('verify', 'verifications', 'verification of', max_verification_age)):
+            if max_age is None:
+                continue
             
-            for job in self._model.jobs:
-                if job.type != 'replication':
-                    continue
-                
+            entries = self._datastore.get(key, {})
+            
+            for job in [job for job in self._model.jobs if job.type == job_type]:
                 for source in self._get_job_sources(job):
-                    problems += self._check_health_entry(f'{source.name}: replication to "{job.dest}"', replications.get(job.dest, {}).get(source.name), max_replication_age)
+                    problems += self._check_health_entry(f'{source.name}: {label} "{job.dest}"', entries.get(job.dest, {}).get(source.name), max_age)
         
         return problems
     
@@ -835,6 +870,10 @@ class UsBackupManager:
             return 'unavailable'
         
         return self._format_size(int(output.split()[0]))
+    
+    def _get_storage_stats(self, key: str, sources: list[str], storages: list[str]) -> dict:
+        # kept per storage
+        return {storage: {name: self._get_stats_entry(entry) for name, entry in entries.items() if name in sources} for storage, entries in self._datastore.get(key, {}).items() if storage in storages}
     
     def _get_stats_entry(self, entry: dict) -> dict:
         # entries written by older releases, e.g. by a prune, may lack some fields
@@ -894,6 +933,9 @@ class UsBackupManager:
             
             for storage, replications in stats['replications'].items():
                 output += ['', f'Replications to "{storage}":', self._format_stats_table(replications)]
+            
+            for storage, verifications in stats['verifications'].items():
+                output += ['', f'Verifications of "{storage}":', self._format_stats_table(verifications)]
             
             return '\n'.join(output)
         

@@ -40,6 +40,8 @@ class CmdExec:
         reuse_ssh: bool = False,
         input: str | None = None,
         env=None,
+        strip: bool = True,
+        ok_codes: tuple[int, ...] = (),
         stdin: int | IO[Any] | None = asyncio.subprocess.PIPE,
         stdout: int | IO[Any] | None = asyncio.subprocess.PIPE,
         stderr: int | IO[Any] | None = asyncio.subprocess.PIPE
@@ -56,7 +58,8 @@ class CmdExec:
         process = await asyncio.create_subprocess_exec(*cmd, stdin=stdin, stdout=stdout, stderr=stderr, env=env)
 
         if input and process.stdin is not None:
-            process.stdin.write(input.encode('utf-8'))
+            # file names that aren't valid UTF-8 go back as the bytes they were read as
+            process.stdin.write(input.encode('utf-8', errors='surrogateescape'))
             process.stdin.close()
 
         try:
@@ -65,16 +68,17 @@ class CmdExec:
             await cls._terminate(process)
             raise
         
-        if process.returncode != 0:
+        if process.returncode != 0 and process.returncode not in ok_codes:
             raise CmdExecProcessError(cls._gen_error_message(cmd, err, process.returncode), process.returncode)
 
         result = ''
 
         if out:
             # file names that aren't valid UTF-8 keep their bytes, and passed back to a command they are the same name
-            result = out.decode('utf-8', errors='surrogateescape').strip()
+            result = out.decode('utf-8', errors='surrogateescape')
         
-        return result
+        # without strip, an output whose last line ends with a space (e.g. a file name) is kept as it is
+        return result.strip() if strip else result
     
     @classmethod
     async def pipe(cls, src_cmd: list, dst_cmd: list, *, src_host: HostModel | None = None, dst_host: HostModel | None = None, reuse_ssh: bool = False, src_ok_codes: tuple[int, ...] = ()) -> str:

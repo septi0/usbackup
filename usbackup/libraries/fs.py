@@ -1,4 +1,5 @@
 import os
+import re
 import ssl
 import stat
 import asyncio
@@ -80,6 +81,15 @@ class Fs:
         return sorted(entries)
 
     @classmethod
+    async def files(cls, path: PathModel) -> dict[str, int]:
+        """
+        The regular files below the folder at path, by their path relative to it, with their inode (shared by hard links).
+        """
+        output = await cls._exec(path, ['find', path.path, '-type', 'f', '-printf', r'%i %P\0'])
+
+        return {entry[2]: int(entry[1]) for entry in re.finditer(r'(\d+) ([^\0]+)\0', output)}
+
+    @classmethod
     async def rm(cls, path: PathModel) -> None:
         """
         Remove a directory at the specified path.
@@ -107,12 +117,12 @@ class Fs:
         await cls.rm(staging)
     
     @classmethod
-    async def read_text(cls, path: PathModel) -> str | None:
+    async def read_text(cls, path: PathModel, *, strip: bool = True) -> str | None:
         """
-        Return the content of the file at the specified path, or None if it cannot be read.
+        Return the content of the file at the specified path, or None if it cannot be read. strip removes the whitespace around it.
         """
         try:
-            return await cls._exec(path, ["cat", path.path])
+            return await cls._exec(path, ["cat", path.path], strip=strip)
         except CmdExecProcessError as e:
             cls._raise_connection_error(path, e)
             return None
@@ -196,12 +206,12 @@ class Fs:
             return None
 
     @classmethod
-    async def _exec(cls, path: PathModel, cmd: list) -> str:
+    async def _exec(cls, path: PathModel, cmd: list, *, strip: bool = True) -> str:
         if path.protocol not in ('local_fs', 'ssh'):
             raise FsError(f'Unsupported protocol "{path.protocol}"')
         
         # remote paths reuse ssh connections since storage operations run many short commands
-        return await CmdExec.exec(cmd, host=path.host, reuse_ssh=True)
+        return await CmdExec.exec(cmd, host=path.host, reuse_ssh=True, strip=strip)
     
     @classmethod
     async def wait_mounted(cls, path: str, process: asyncio.Task) -> bool:

@@ -202,6 +202,13 @@ class SnapshotRepository(ABC):
     async def check(self) -> None:
         pass
 
+    @abstractmethod
+    async def verify(self, part: int, parts: int, *, bwlimit: int | None = None) -> None:
+        """
+        Read back the stored data and check it against its checksums: all of it, or the part-th of parts (from 1).
+        bwlimit limits the download in KiB/s.
+        """
+
     async def maintain(self, logger: logging.Logger, label: str = '') -> None:
         """
         Prune, then check the repository. A step finding it locked is skipped until the next run.

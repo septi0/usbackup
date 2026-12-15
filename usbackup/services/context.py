@@ -26,6 +26,8 @@ class ContextService(ABC):
     read_lock: bool = True
     # a version is written completely or not at all, so a failed run leaves nothing to remove
     atomic_versions: bool = False
+    # the checksums of a plain version's files, inside it and copied with it
+    checksums_file: str = 'checksums.sha256'
 
     def __init__(self, source: SourceModel, storage: StorageModel, *, logger: logging.Logger):
         self._logger: logging.Logger = logger
@@ -208,6 +210,13 @@ class ContextService(ABC):
     @abstractmethod
     async def remove_version(self, version: BackupVersionModel) -> None:
         pass
+
+    @abstractmethod
+    async def verify(self, part: int, parts: int, *, bwlimit: int | None = None) -> None:
+        """
+        Read back the complete versions and check them against their checksums: all data, or the part-th of parts (from 1).
+        Fails if any data doesn't match, bwlimit limits what is downloaded in KiB/s.
+        """
 
     @abstractmethod
     async def _ensure_versions_cache(self) -> None:

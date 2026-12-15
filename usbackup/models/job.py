@@ -2,10 +2,13 @@ import shlex
 from typing import Literal
 from pydantic import BaseModel, Field, ConfigDict, model_validator, field_validator
 from usbackup.models.retention_policy import RetentionPolicyModel
+
+# the most parts the data of a deduplicated storage can be read in
+MAX_SLICES = 256
     
 class JobModel(BaseModel):
     name: str
-    type: Literal['backup', 'replication'] = 'backup'
+    type: Literal['backup', 'replication', 'verify'] = 'backup'
     dest: str
     limit: list[str] = []
     exclude: list[str] = []
@@ -18,6 +21,8 @@ class JobModel(BaseModel):
     pre_run_cmd: list | None = None
     post_run_cmd: list | None = None
     replicate: str | None = None
+    # a verify job reads one of this many parts per run, in turn
+    slices: int = Field(1, ge=1, le=MAX_SLICES)
 
     model_config = ConfigDict(extra='forbid')
 
@@ -91,8 +96,19 @@ class JobModel(BaseModel):
             
             if self.replicate == self.dest:
                 raise ValueError('Replication job cannot replicate to the same storage as the source')
+        elif self.type == 'verify':
+            # the default schedule would read everything every night
+            if 'schedule' not in self.model_fields_set:
+                raise ValueError('Verify jobs need a "schedule" (or "manual"), they read all the data they check')
+
+            used = [option for option in ('replicate', 'retention_policy', 'sources_retention_policy') if option in self.model_fields_set]
+            if used:
+                raise ValueError(f'Verify jobs only read, {", ".join(used)} can\'t be used')
         elif self.bwlimit:
-            raise ValueError('"bwlimit" only applies to replication jobs, backups set it on their handlers')
+            raise ValueError('"bwlimit" only applies to replication and verify jobs, backups set it on their handlers')
+
+        if self.type != 'verify' and 'slices' in self.model_fields_set:
+            raise ValueError('"slices" only applies to verify jobs')
         
         excluded_sources = [name for name in self.sources_retention_policy if name in self.exclude]
         if excluded_sources:
