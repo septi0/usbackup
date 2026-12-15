@@ -53,7 +53,15 @@ If your Python can't install the pinned dependencies, run them in a container in
 podman run --rm --security-opt label=disable -v "$PWD":/src:ro -w /src docker.io/library/python:3.11-slim sh -c 'pip install -q -r requirements-dev.txt && python -m pytest -q -p no:cacheprovider tests'
 ```
 
-A new pure function or validation rule gets a test, with made-up names and data (`example.com`, `192.0.2.10`). Everything else is tested by hand on scratch data, never against real backups or a real config.
+A new pure function or validation rule gets a test, with made-up names and data (`example.com`, `192.0.2.10`).
+
+`tests/lab/` is the lab suite: real backups, replications, restores, mounts and verifies as root, in a throwaway rootless Podman container. It covers plain, SSH and deduplicated storages, Proxmox VMs through a fake `qm` and `vzdump`, damaged and unreadable files, failing and stopped runs. It needs Podman and network access for the packages, takes a few minutes and leaves nothing behind. Run it before a release:
+
+```
+tests/lab/run.sh
+```
+
+A change to what UsBackup does on a storage or a host gets a check in `tests/lab/suite.sh`. Before adding one, break the code on purpose and see the check fail. Everything else is tested by hand on scratch data, never against real backups or a real config.
 
 - Use a throwaway config and storage folders, and check the result on disk: `diff -r` for content, `stat` for hard links, `du` for sparse files.
 - For SSH, run a throwaway `sshd` on `127.0.0.2`. Only `localhost`, `127.0.0.1` and the machine's own hostname count as local, so `127.0.0.2` behaves like a remote.
@@ -183,4 +191,4 @@ These are design decisions, not missing features. Open an issue before changing 
 
 ## Releases
 
-The version is in `usbackup/info.py`. A release is one commit called `release X.Y.Z: <what changed>`, with a matching section in `CHANGELOG.md`, tagged `vX.Y.Z`. The README installs the latest tag.
+The version is in `usbackup/info.py`. A release is one commit called `release X.Y.Z: <what changed>`, with a matching section in `CHANGELOG.md`, tagged `vX.Y.Z`, once the unit tests and the lab suite pass. The README installs the latest tag.

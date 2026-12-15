@@ -1,0 +1,4 @@
+#!/bin/sh
+# fake Proxmox qm: lists the VMs in /lab/fake/vms
+echo "      VMID NAME                 STATUS     MEM(MiB)   BOOTDISK(GiB) PID"
+for vm in $(cat /lab/fake/vms); do echo "       $vm vm$vm running 1024 10.00 1"; done

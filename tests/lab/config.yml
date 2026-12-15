@@ -1,0 +1,23 @@
+# The lab config, used by suite.sh inside the container. 127.0.0.2 is a local sshd that counts as a remote host.
+sources:
+  - name: web
+    host: localhost
+    handlers:
+      - {handler: files, limit: [/srv/web]}
+      - {handler: command, commands: [{cmd: cat /srv/db/dump.sql, file: dump.sql}]}
+  - name: vmhost
+    host: localhost
+    handlers:
+      - {handler: files, limit: [/srv/etc]}
+      - {handler: proxmox_vms, format: deduplicated}
+storages:
+  - {name: local, path: /lab/storage}
+  - {name: remote, path: 'ssh://root@127.0.0.2/lab/remote'}
+  - {name: dedup, path: /lab/dedup, format: deduplicated, encryption_password: lab-password}
+jobs:
+  - {name: nightly, dest: local, schedule: manual, retention_policy: {last: 3}, notification_policy: never}
+  - {name: to_remote, type: replication, replicate: local, dest: remote, schedule: manual, notification_policy: never}
+  - {name: to_dedup, type: replication, replicate: local, dest: dedup, schedule: manual, notification_policy: never}
+  - {name: check_local, type: verify, dest: local, schedule: manual, slices: 3, bwlimit: 100000, notification_policy: never}
+  - {name: check_dedup, type: verify, dest: dedup, schedule: manual, slices: 2, notification_policy: never}
+  - {name: check_web_slowly, type: verify, dest: dedup, limit: [web], schedule: manual, bwlimit: 30000, notification_policy: never}

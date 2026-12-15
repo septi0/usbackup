@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+# fake Proxmox vzdump: a VMA archive on stdout, the same data every run with a new uuid like an idle VM, failing halfway when /lab/fake/fail-VMID says exit or hang
+import hashlib
+import os
+import random
+import struct
+import sys
+import time
+
+vm = sys.argv[1]
+fake = '/lab/fake'
+fail_file = f'{fake}/fail-{vm}'
+fail = open(fail_file).read().strip() if os.path.exists(fail_file) else ''
+data_random = random.Random(int(vm))
+uuid = os.urandom(16)
+out = sys.stdout.buffer
+
+# the dump as sent, to compare restores with
+os.makedirs(f'{fake}/emitted', exist_ok=True)
+emitted = open(f'{fake}/emitted/{vm}.vma', 'wb')
+
+def write(data):
+    out.write(data)
+    emitted.write(data)
+
+header_size = 12288 + 512
+header = bytearray(header_size)
+header[0:4] = b'VMA\0'
+header[4:8] = struct.pack('>I', 1)
+header[8:24] = uuid
+header[24:32] = struct.pack('>Q', int(time.time()))
+header[56:60] = struct.pack('>I', header_size)
+header[32:48] = hashlib.md5(bytes(header)).digest()
+write(header)
+
+cluster = 0
+
+for extent in range(20):
+    infos = []
+    blocks = 0
+
+    for _ in range(59):
+        mask = data_random.getrandbits(16)
+        infos.append((mask << 48) | cluster)
+        cluster += 1
+        blocks += bin(mask).count('1')
+
+    extent_header = bytearray(512)
+    extent_header[0:4] = b'VMAE'
+    extent_header[6:8] = struct.pack('>H', blocks)
+    extent_header[8:24] = uuid
+    extent_header[40:512] = struct.pack('>59Q', *infos)
+    extent_header[24:40] = hashlib.md5(bytes(extent_header)).digest()
+    write(bytes(extent_header))
+    write(data_random.randbytes(blocks * 4096))
+
+    if extent == 10 and fail:
+        out.flush()
+        sys.stderr.write(f'ERROR: fake failure ({fail})\n')
+        sys.stderr.flush()
+
+        if fail == 'hang':
+            time.sleep(3600)
+
+        sys.exit(1)
+
+    sys.stderr.write(f'INFO: {extent * 5}% done\n')
+
+out.flush()
+emitted.close()
