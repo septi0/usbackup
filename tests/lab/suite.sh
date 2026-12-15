@@ -174,6 +174,13 @@ ok "verify reading" yes "$(running 'restic.*check.*--read-data')"
 $U restore --storage dedup --source web --handler files --path srv/web/a.txt --target - > $LAB/a3 2> $(log dj4); ok "restore while it reads the same repository" a2 "$(cat $LAB/a3)"
 ok "verify still reading after the restore" yes "$(running 'restic.*check.*--read-data')"
 wait $jp; ok "verify job fine" 0 $?
+# another process holding the repository, like a prune
+RESTIC_PASSWORD=lab-password restic -r $LAB/dedup/web/repositories/restic check --read-data --limit-download 10000 > /dev/null 2>&1 & lp=$!
+wait_for "restic -r .*check --read-data --limit-download"
+$U restore --storage dedup --source web --handler files --path srv/web/a.txt --target - > $LAB/a4 2> $(log lk); ok "restore to stdout refused while locked" 1 $?
+ok "nothing on stdout" "" "$(cat $LAB/a4)"
+has "says the repository is busy" "Repository is busy" $(log lk)
+kill -INT $lp; wait $lp
 for P in $(find $LAB/dedup/vmhost/repositories/restic/data -type f); do chmod u+w $P; printf 'X' | dd of=$P bs=1 seek=40 count=1 conv=notrunc 2> /dev/null; done
 $U verify --storage dedup --source vmhost > $(log dv1) 2>&1; ok "damaged deduplicated repository found" 1 $?
 has "restic reports it" "repository contains errors" $(log dv1)

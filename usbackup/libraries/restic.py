@@ -102,7 +102,8 @@ class Restic(SnapshotRepository):
         path = path if os.path.isabs(path) else self._snapshot_path(path)
 
         try:
-            await CmdExec.stream_to_file(['restic', *self._gen_options(), 'dump', snapshot_id, path], target, transform, env=self._gen_env())
+            # quiet, restic prints some messages (e.g. waiting for a lock) to stdout, where they would mix with the file
+            await CmdExec.stream_to_file(['restic', *self._gen_options(), 'dump', '--quiet', snapshot_id, path], target, transform, env=self._gen_env())
         except CmdExecProcessError as e:
             raise self._error(e) from e
 
