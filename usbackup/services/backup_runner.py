@@ -32,8 +32,8 @@ class BackupRunner(Runner):
         self._track_inconsistent_version(version)
 
         try:
-            await self._run_backup_handlers(version, latest_version)
-            await self._write_checksums(version, latest_version)
+            files = await self._run_backup_handlers(version, latest_version)
+            await self._write_checksums(version, latest_version, files)
             self._untrack_inconsistent_version()
         except Exception as e:
             self._logger.exception(e)
@@ -42,9 +42,13 @@ class BackupRunner(Runner):
         
         return await self._finish('Backup', version, run_time, error)
     
-    async def _run_backup_handlers(self, version: BackupVersionModel, previous: BackupVersionModel | None) -> None:
+    async def _run_backup_handlers(self, version: BackupVersionModel, previous: BackupVersionModel | None) -> dict[str, bool]:
+        """
+        Run the handlers of the source. Returns the files they wrote (see VersionWriter.files).
+        """
         # handlers work on the source host through it and write only through their writer
         host = SourceHost(self._context.host, cleanup=self._cleanup)
+        files = {}
 
         for handler_model in self._context.handlers:
             handler_logger = self._logger.getChild(handler_model.handler)
@@ -55,10 +59,13 @@ class BackupRunner(Runner):
             
             self._logger.info(f'Performing backup via "{handler.handler}" handler')
             await handler.backup()
+            files.update(writer.files)
 
-    async def _write_checksums(self, version: BackupVersionModel, previous: BackupVersionModel | None) -> None:
+        return files
+
+    async def _write_checksums(self, version: BackupVersionModel, previous: BackupVersionModel | None, files: dict[str, bool]) -> None:
         try:
-            await self._context.write_checksums(version, previous)
+            await self._context.write_checksums(version, previous, files)
         except Exception as e:
             # the data matters more than its checksums, the version is only not verifiable
             self._logger.warning(f'Failed to write the checksums, version "{version}" can\'t be verified. {e}')

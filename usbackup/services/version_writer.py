@@ -29,6 +29,15 @@ class VersionWriter(ABC):
         self._handler: str = handler
         self._id: str = id
         self._logger: logging.Logger = logger
+        # the files written so far by name, True for the ones hard-linked to the previous version's
+        self._files: dict[str, bool] = {}
+
+    @property
+    def files(self) -> dict[str, bool]:
+        """
+        The files written into the version folder by their name in it, True for the ones hard-linked to the previous version's.
+        """
+        return {f'{self._handler}/{name}': unchanged for name, unchanged in self._files.items()}
 
     @property
     def version(self) -> str:
@@ -124,12 +133,21 @@ class PlainVersionWriter(VersionWriter):
 
     async def stream(self, cmd: list, name: str, *, ok_codes: tuple[int, ...] = (), transform: str | None = None, compress: str | None = None) -> str:
         # a plain version keeps the original files, a transform only helps deduplication
-        return await FsTransfer.stream(cmd, self._host, self._path(name), ok_codes=ok_codes, compress=compress)
+        warning = await FsTransfer.stream(cmd, self._host, self._path(name), ok_codes=ok_codes, compress=compress)
+        self._files[self._check_name(name)] = False
+
+        return warning
 
     async def copy_tree(self, src: str, *, relative: bool = False, exclude: list[str] = [], bwlimit: int | None = None, live_source: bool = False, incremental: bool = False) -> tuple[str, str]:
         link_dest = self._previous if incremental else None
 
-        return await FsTransfer.copy_tree(PathModel(path=src, host=self._host), self._dest, relative=relative, exclude=exclude, link_dest=link_dest, bwlimit=bwlimit, live_source=live_source)
+        stats, warning, files = await FsTransfer.copy_tree(PathModel(path=src, host=self._host), self._dest, relative=relative, exclude=exclude, link_dest=link_dest, bwlimit=bwlimit, live_source=live_source, list_files=True)
+
+        for name, unchanged in files.items():
+            # for a file already copied from an overlapping src, unchanged means since that copy
+            self._files[name] = self._is_previous_file(name) if name in self._files else unchanged
+
+        return stats, warning
 
     async def write(self, name: str, data: bytes | AsyncIterable[bytes], *, mtime: float | None = None, incremental: bool = False) -> None:
         path = self._path(name).path
@@ -144,8 +162,7 @@ class PlainVersionWriter(VersionWriter):
         if mtime is not None:
             os.utime(path, (mtime, mtime))
 
-        if incremental:
-            self._link_if_unchanged(name, mtime=mtime)
+        self._files[self._check_name(name)] = incremental and self._link_if_unchanged(name, mtime=mtime)
 
     async def unchanged(self, name: str, size: int | None = None, mtime: float | None = None) -> bool:
         previous = self._previous_file(name)
@@ -160,6 +177,7 @@ class PlainVersionWriter(VersionWriter):
             return False
 
         os.link(previous, self._path(name).path)
+        self._files[self._check_name(name)] = True
 
         return True
 
@@ -178,17 +196,22 @@ class PlainVersionWriter(VersionWriter):
     def _previous_file(self, name: str) -> str | None:
         return self._previous.join(self._check_name(name)).path if self._previous else None
 
-    def _link_if_unchanged(self, name: str, *, mtime: float | None = None) -> None:
+    def _is_previous_file(self, name: str) -> bool:
+        previous = self._previous_file(name)
+
+        return previous is not None and os.path.isfile(previous) and os.path.samefile(previous, self._path(name).path)
+
+    def _link_if_unchanged(self, name: str, *, mtime: float | None = None) -> bool:
         previous = self._previous_file(name)
         path = self._dest.join(self._check_name(name)).path
 
         # compares sizes first and stops at the first different block, so only identical files are read completely
         if not previous or not os.path.isfile(previous) or not filecmp.cmp(previous, path, shallow=False):
-            return
+            return False
 
         # a file written with its own date keeps it, the previous file must have the same one
         if mtime is not None and abs(os.stat(previous).st_mtime - mtime) > 1:
-            return
+            return False
 
         temp_path = f'{path}.link'
 
@@ -196,6 +219,8 @@ class PlainVersionWriter(VersionWriter):
         os.replace(temp_path, path)
 
         self._logger.info(f'"{name}" is unchanged, hard-linked to the previous version')
+
+        return True
 
 class DeduplicatedVersionWriter(VersionWriter):
     """

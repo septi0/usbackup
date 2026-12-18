@@ -15,10 +15,11 @@ class FsTransfer:
     _compressors: dict[str, str] = {'zstd': 'zstd -q -c', 'gzip': 'gzip -c'}
 
     @classmethod
-    async def copy_tree(cls, src: PathModel, dst: PathModel, *, relative: bool = False, exclude: list[str] = [], link_dest: PathModel | None = None, bwlimit: int | None = None, live_source: bool = False, reuse_ssh: bool = False) -> tuple[str, str]:
+    async def copy_tree(cls, src: PathModel, dst: PathModel, *, relative: bool = False, exclude: list[str] = [], link_dest: PathModel | None = None, bwlimit: int | None = None, live_source: bool = False, reuse_ssh: bool = False, list_files: bool = False) -> tuple[str, str, dict[str, bool]]:
         """
         Copy a file or folder (its contents with a trailing slash on src) to dst, keeping all metadata. Each side can be local or remote, not both.
-        Returns the transfer stats and a warning, set only when files of a live_source vanished while it was read.
+        Returns the transfer stats, a warning, set only when files of a live_source vanished while it was read,
+        and with list_files the files of the copy by name, True for the ones hard-linked to link_dest.
         """
         if src.protocol not in ["local_fs", "ssh"]:
             raise FsTransferError(f"Unsupported protocol {src.protocol} for source path")
@@ -29,7 +30,7 @@ class FsTransfer:
         if src.protocol == "ssh" and dst.protocol == "ssh":
             raise FsTransferError("Cannot copy from remote to remote")
 
-        return await Rsync.copy(src, dst, relative=relative, exclude=exclude, link_dest=link_dest, bwlimit=bwlimit, live_source=live_source, reuse_ssh=reuse_ssh)
+        return await Rsync.copy(src, dst, relative=relative, exclude=exclude, link_dest=link_dest, bwlimit=bwlimit, live_source=live_source, reuse_ssh=reuse_ssh, list_files=list_files)
 
     @classmethod
     async def stream(cls, cmd: list, host: HostModel, dst: PathModel, *, ok_codes: tuple[int, ...] = (), compress: str | None = None, reuse_ssh: bool = False) -> str:

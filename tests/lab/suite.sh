@@ -38,6 +38,8 @@ echo "100 101" > $LAB/fake/vms
 
 # names that need escaping or aren't UTF-8, hard links and a symlink
 echo a > /srv/web/a.txt; echo b > /srv/web/sub/b.txt; echo same > /srv/web/hl1; ln /srv/web/hl1 /srv/web/hl2; ln -s a.txt /srv/web/link
+# in a folder the config lists twice, on its own and inside another one
+echo linked > /srv/web/sub/hl3; ln /srv/web/sub/hl3 /srv/web/sub/hl4
 echo bs > '/srv/web/back\slash'; echo nl > "/srv/web/$(printf 'new\nline')"; echo latin > "/srv/web/$(printf 'caf\xe9.txt')"; echo sp > '/srv/web/with space'; echo te > '/srv/web/trailing '
 head -c 300M /dev/urandom > /srv/web/big.bin
 echo "-- dump 1" > /srv/db/dump.sql
@@ -61,12 +63,14 @@ ok "symlink kept" a.txt "$(readlink $W1/files/srv/web/link)"
 ok "command output stored" "-- dump 1" "$(cat $W1/command/dump.sql)"
 ok "checksums written" yes "$(yes_no $W1/checksums.sha256)"
 (cd $W1 && sha256sum -c --quiet checksums.sha256) > $(log sums) 2>&1; ok "checksums in the format of sha256sum" 0 $?
-sleep 1; echo a2 > /srv/web/a.txt; echo "-- dump 2" > /srv/db/dump.sql
+sleep 1; echo a2 > /srv/web/a.txt; echo linked2 > /srv/web/sub/hl3; echo "-- dump 2" > /srv/db/dump.sql
 $U run --job nightly > $(log b2) 2>&1; ok "second backup" 0 $?
 W2=$(latest web); H2=$(latest vmhost)
 ok "unchanged file hard-linked to the previous version" "$(stat -c %i $W1/files/srv/web/big.bin)" "$(stat -c %i $W2/files/srv/web/big.bin)"
 ok "changed file copied" a2 "$(cat $W2/files/srv/web/a.txt)"
-has "only new files hashed" "web - INFO - Wrote the checksums of 11 files, 2 of them read" $(log b2)
+has "only new files hashed" "web - INFO - Wrote the checksums of 13 files, 3 of them read" $(log b2)
+(cd $W2 && sha256sum -c --quiet checksums.sha256) > $(log sums2) 2>&1; ok "kept checksums match the files" 0 $?
+ok "every file has a checksum" "$(find $W2 -type f ! -name checksums.sha256 -printf 'x\n' | wc -l)" "$(wc -l < $W2/checksums.sha256)"
 
 echo "== versions, ls and restore"
 $U versions --source web > $(log ver) 2>&1; ok "versions" 0 $?

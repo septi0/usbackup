@@ -3,7 +3,7 @@ sources:
   - name: web
     host: localhost
     handlers:
-      - {handler: files, limit: [/srv/web]}
+      - {handler: files, limit: [/srv/web, /srv/web/sub]}
       - {handler: command, commands: [{cmd: cat /srv/db/dump.sql, file: dump.sql}]}
   - name: vmhost
     host: localhost

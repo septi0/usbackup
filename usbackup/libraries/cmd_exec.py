@@ -14,9 +14,10 @@ class CmdExecError(Exception):
     pass
 
 class CmdExecProcessError(Exception):
-    def __init__(self, message: str, code: int | None = 0):
+    def __init__(self, message: str, code: int | None = 0, output: str = ''):
         super().__init__(message)
         self.code = code
+        self.output = output
 
 class CmdExec:
     # private directory holding the control sockets of reusable ssh connections, None disables reuse
@@ -68,15 +69,12 @@ class CmdExec:
             await cls._terminate(process)
             raise
         
+        # file names that aren't valid UTF-8 keep their bytes, and passed back to a command they are the same name
+        result = out.decode('utf-8', errors='surrogateescape') if out else ''
+
         if process.returncode != 0 and process.returncode not in ok_codes:
-            raise CmdExecProcessError(cls._gen_error_message(cmd, err, process.returncode), process.returncode)
+            raise CmdExecProcessError(cls._gen_error_message(cmd, err, process.returncode), process.returncode, result)
 
-        result = ''
-
-        if out:
-            # file names that aren't valid UTF-8 keep their bytes, and passed back to a command they are the same name
-            result = out.decode('utf-8', errors='surrogateescape')
-        
         # without strip, an output whose last line ends with a space (e.g. a file name) is kept as it is
         return result.strip() if strip else result
     

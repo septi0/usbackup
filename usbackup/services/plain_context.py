@@ -140,27 +140,29 @@ class PlainContextService(ContextService):
 
         return PlainVersionWriter(version, previous, self._host, handler.handler, self.handler_id(handler.handler), logger=logger)
 
-    async def write_checksums(self, version: BackupVersionModel, previous: BackupVersionModel | None) -> None:
+    async def write_checksums(self, version: BackupVersionModel, previous: BackupVersionModel | None, files: dict[str, bool]) -> None:
         """
-        Write the checksums of the version's files into it, taking those of previous for the files hard-linked to it.
+        Write the checksums of the version's files into it, taking those of previous for the ones hard-linked to it (True in files).
         """
-        # a file hard-linked to the previous version is the same file, so only new and changed files are read
-        known = await self._checksums_by_inode(previous) if previous else {}
-        files = await Fs.files(version.path)
+        listed = await Fs.read_text(previous.path.join(self.checksums_file), strip=False) if previous else None
+        # only new and changed files are read, the version is never walked, which takes minutes on a large one
+        digests = {name: digest for name, digest in Checksums.parse(listed or '') if files.get(name)}
 
         # a file hard-linked several times is read once
-        unknown = {inode: name for name, inode in files.items() if inode not in known}
-        known.update(zip(unknown, await Checksums.compute(version.path, list(unknown.values()))))
-        unreadable = [name for inode, name in unknown.items() if known[inode] is None]
+        inodes = {name: os.lstat(version.path.join(name).path).st_ino for name in files if name not in digests}
+        unread = {inode: name for name, inode in inodes.items()}
+        computed = dict(zip(unread, await Checksums.compute(version.path, list(unread.values()))))
+        unreadable = [name for inode, name in unread.items() if computed[inode] is None]
 
         if unreadable:
             raise UsBackupRuntimeError(f'{len(unreadable)} files can\'t be read, the first: "{unreadable[0]}"')
 
+        digests.update((name, computed[inode]) for name, inode in inodes.items())
         path = version.path.join(self.checksums_file).path
 
         try:
             with open(path, 'w', encoding='utf-8', errors='surrogateescape') as file:
-                file.writelines(Checksums.line(name, known[files[name]]) for name in sorted(files))
+                file.writelines(Checksums.line(name, digests[name]) for name in sorted(digests))
         except Exception:
             # a cut off list would report the files after the cut as missing, without one the version is only not verifiable
             if os.path.exists(path):
@@ -168,20 +170,7 @@ class PlainContextService(ContextService):
 
             raise
 
-        self._logger.info(f'Wrote the checksums of {len(files)} files, {len(unknown)} of them read')
-
-    async def _checksums_by_inode(self, version: BackupVersionModel) -> dict[int, bytes]:
-        """
-        The checksums of the version's files by inode, none if it has no checksums.
-        """
-        checksums = await Fs.read_text(version.path.join(self.checksums_file), strip=False)
-
-        if not checksums:
-            return {}
-
-        files = await Fs.files(version.path)
-
-        return {files[name]: digest for name, digest in Checksums.parse(checksums) if name in files}
+        self._logger.info(f'Wrote the checksums of {len(files)} files, {len(unread)} of them read')
 
     async def write_version(self, version: BackupVersionModel, src: PathModel, previous: BackupVersionModel | None, *, bwlimit: int | None = None, snapshots: HandlerSnapshots | None = None) -> None:
         # the handler snapshots first, a failed version is removed with all of its parts
@@ -197,7 +186,7 @@ class PlainContextService(ContextService):
 
         self._logger.info(f'Replicating "{src}" to "{version.path}"')
 
-        stats, _ = await FsTransfer.copy_tree(src_trailing, version.path, link_dest=previous.path if previous else None, bwlimit=bwlimit, reuse_ssh=True)
+        stats, _, _ = await FsTransfer.copy_tree(src_trailing, version.path, link_dest=previous.path if previous else None, bwlimit=bwlimit, reuse_ssh=True)
         self._logger.debug(stats)
 
     async def remove_version(self, version: BackupVersionModel) -> None:

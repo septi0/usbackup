@@ -2,6 +2,16 @@
 
 User-visible changes per release. Read the "Upgrading" notes before updating a running setup.
 
+## 4.5.1
+
+Changed:
+
+- Backups of sources with many files finish sooner: the checksums are written without listing the files of the new and the previous version again. Listing 435,000 files took over 5 minutes on a hard disk, twice per backup.
+
+Fixed:
+
+- `restore --target -` from a deduplicated storage could write restic's message about a locked repository into the output when a job was pruning it.
+
 ## 4.5.0
 
 Upgrading:
