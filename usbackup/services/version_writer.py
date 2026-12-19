@@ -2,8 +2,9 @@ import os
 import filecmp
 import logging
 import posixpath
+import unicodedata
 from abc import ABC, abstractmethod
-from typing import AsyncIterable
+from typing import AsyncIterable, Iterable
 from usbackup.libraries.fs import Fs
 from usbackup.libraries.fs_transfer import FsTransfer
 from usbackup.models.host import HostModel
@@ -122,6 +123,21 @@ class PlainVersionWriter(VersionWriter):
         self._dest: PathModel = version.path.join(handler)
         self._previous: PathModel | None = previous.path.join(handler) if previous else None
 
+    @property
+    def files(self) -> dict[str, bool]:
+        files = super().files
+
+        # some file systems (e.g. ZFS with normalization) keep both spellings of a name as one file, so it can hold the content of the other one
+        for name in self._spelled_twice(files):
+            folder, base = os.path.split(self._version.path.join(name).path)
+
+            if base in os.listdir(folder):
+                files[name] = False
+            else:
+                del files[name]
+
+        return files
+
     async def prepare(self) -> None:
         # a handler that ran shows up in the version even when it had nothing to write
         if not await Fs.exists(self._dest, 'd'):
@@ -192,6 +208,20 @@ class PlainVersionWriter(VersionWriter):
         os.makedirs(os.path.dirname(path.path), exist_ok=True)
 
         return path
+
+    @staticmethod
+    def _spelled_twice(names: Iterable[str]) -> list[str]:
+        """
+        The names that only differ in how Unicode stores their characters, e.g. ä as one character or as an a with a combining mark.
+        """
+        spellings = {}
+
+        for name in names:
+            # ASCII has a single spelling
+            if not name.isascii():
+                spellings.setdefault(unicodedata.normalize('NFC', name), []).append(name)
+
+        return [name for spelled in spellings.values() if len(spelled) > 1 for name in spelled]
 
     def _previous_file(self, name: str) -> str | None:
         return self._previous.join(self._check_name(name)).path if self._previous else None

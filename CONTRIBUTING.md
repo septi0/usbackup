@@ -163,6 +163,7 @@ On a deduplicated storage:
 - rsync exit code 24 (a file vanished) and GNU tar exit code 1 (a file changed while read) are warnings, only from the command that reads the source (`live_source=True` for `copy_tree`). The `cat` writing the file also exits with 1 on a full disk, and BusyBox tar uses 1 for real errors.
 - rsync copies a folder's contents only with a trailing slash on the source path.
 - rsync reports a file that an earlier copy into the same version already wrote as unchanged, also when it differs from the previous version (overlapping folders in `limit`). The writer compares those with the previous version's file.
+- Unicode has two spellings for characters like `ä`. ZFS with `normalization` takes both for one name, so of two such files on a host only one is in the version, while rsync reports both. The writer looks which one is there.
 - Any rsync xattr filter turns off rsync's own skipping of `system.*`, which the backup server can't store (TrueNAS keeps its NFSv4 ACLs there). The filters skip `system.*` explicitly.
 - Without `--numeric-ids`, rsync maps owners by name to the backup server's uids.
 - Restic matches files with the previous snapshot by path and ctime, and every version is a new folder of hard links. A version is bind-mounted at a fixed path per source (in a private mount namespace) and backed up with `--ignore-ctime`, or every file is read again.

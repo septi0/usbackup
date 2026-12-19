@@ -30,7 +30,7 @@ On the hosts: SSH and what the handler uses: `rsync` for files, `zfs` for datase
 
 ```
 python3 -m venv /opt/usbackup
-/opt/usbackup/bin/pip install git+https://github.com/septi0/usbackup.git@v4.5.1
+/opt/usbackup/bin/pip install git+https://github.com/septi0/usbackup.git@v4.5.2
 ln -s /opt/usbackup/bin/usbackup /usr/local/bin/usbackup
 ```
 

@@ -2,6 +2,12 @@
 
 User-visible changes per release. Read the "Upgrading" notes before updating a running setup.
 
+## 4.5.2
+
+Fixed:
+
+- On a storage whose file system takes both Unicode spellings of a character (like `ä`) for one name, such as ZFS with `normalization`, `checksums.sha256` listed both names when a source had two such files, and `verify` reported one as missing. Versions written by 4.5.1 keep the wrong entries until they leave through retention.
+
 ## 4.5.1
 
 Changed:
